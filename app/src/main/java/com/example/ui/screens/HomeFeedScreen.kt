@@ -1,0 +1,1232 @@
+package com.example.ui.screens
+
+import android.content.Intent
+import android.media.MediaPlayer
+import android.net.Uri
+import android.widget.VideoView
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
+import com.example.R
+import com.example.core.i18n.LocalAppStrings
+import com.example.data.firestore.formatRelativeTime
+import com.example.data.model.Post
+import com.example.data.model.Story
+import com.example.data.model.UiState
+import com.example.data.model.UserProfile
+import com.example.ui.components.UserAvatar
+import com.example.ui.components.formatCompactCount
+import com.example.ui.theme.EmeraldBright
+import com.example.ui.theme.LinkBlue
+import com.example.ui.theme.LocalIsDarkTheme
+import com.example.ui.theme.StoryOrange
+import com.example.ui.theme.StoryPink
+import com.example.ui.theme.StoryPurple
+import com.example.ui.theme.StoryYellow
+import kotlinx.coroutines.delay
+
+@Composable
+fun HomeFeedScreen(
+    myProfile: UserProfile,
+    postsState: UiState<List<Post>>,
+    storiesState: UiState<List<Story>>,
+    followingIds: Set<String>,
+    blockedIds: Set<String>,
+    likedKeys: Set<String>,
+    savedPostIds: Set<String>,
+    unreadNotifications: Int,
+    onOpenNotifications: () -> Unit,
+    onOpenCreateStory: () -> Unit,
+    onOpenCreatePost: () -> Unit,
+    onOpenProfile: (String) -> Unit,
+    onOpenComments: (Post) -> Unit,
+    onOpenReport: (type: String, id: String, label: String) -> Unit,
+    onToggleLikePost: (Post) -> Unit,
+    onToggleSavePost: (String) -> Unit,
+    onToggleFollowUser: (String) -> Unit,
+    onSharePost: (Post) -> Unit,
+    onDeletePost: (String) -> Unit,
+    onBlockUser: (String) -> Unit,
+    onReactStory: (Story) -> Unit,
+    onDeleteStory: (String) -> Unit,
+    onRecordValidView: (Post) -> Unit = {},
+    onlineUserIds: Set<String> = emptySet()
+) {
+    val strings = LocalAppStrings.current
+    val context = LocalContext.current
+    val isDark = LocalIsDarkTheme.current
+    val pageBg = if (isDark) MaterialTheme.colorScheme.background else Color.White
+    val onBg = if (isDark) MaterialTheme.colorScheme.onBackground else Color(0xFF0E1210)
+    val mutedColor = if (isDark) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFF6B7280)
+    val hairline = if (isDark) MaterialTheme.colorScheme.outlineVariant else Color(0xFFEFEFEF)
+
+    var feedFilter by remember { mutableStateOf("global") }
+    var activeStory by remember { mutableStateOf<Story?>(null) }
+
+    val stories = ((storiesState as? UiState.Success)?.data ?: emptyList())
+        .filter { it.authorId !in blockedIds }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(pageBg)
+    ) {
+        // Screenshot-1 style top bar: '+' left, centered app name, Heart notification right
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(pageBg)
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            IconButton(
+                onClick = onOpenCreatePost,
+                modifier = Modifier.testTag("home_create_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = strings.createPost,
+                    tint = onBg,
+                    modifier = Modifier.size(28.dp)
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.clickable { feedFilter = if (feedFilter == "global") "following" else "global" }
+            ) {
+                Text(
+                    text = buildAnnotatedString {
+                        withStyle(SpanStyle(color = onBg, fontWeight = FontWeight.ExtraBold)) {
+                            append("Indian ")
+                        }
+                        withStyle(
+                            SpanStyle(
+                                brush = Brush.linearGradient(listOf(StoryPink, StoryPurple)),
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        ) {
+                            append("Instagram")
+                        }
+                    },
+                    style = MaterialTheme.typography.headlineMedium.copy(
+                        fontSize = 22.sp,
+                        letterSpacing = (-0.5).sp
+                    )
+                )
+            }
+
+            IconButton(
+                onClick = onOpenNotifications,
+                modifier = Modifier.testTag("home_notifications_button")
+            ) {
+                Box {
+                    Icon(
+                        imageVector = Icons.Outlined.FavoriteBorder,
+                        contentDescription = strings.notifications,
+                        tint = onBg,
+                        modifier = Modifier.size(26.dp)
+                    )
+                    if (unreadNotifications > 0) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .align(Alignment.TopEnd)
+                                .clip(CircleShape)
+                                .background(StoryPink)
+                                .border(1.5.dp, pageBg, CircleShape)
+                        )
+                    }
+                }
+            }
+        }
+
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            LazyColumn(
+                modifier = Modifier
+                    .widthIn(max = 640.dp)
+                    .fillMaxSize()
+                    .background(pageBg),
+                contentPadding = PaddingValues(bottom = 96.dp)
+            ) {
+                // Stories Strip (matching Screenshot 1 spacing & vibrant rings)
+                item(key = "stories_strip") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(pageBg)
+                            .padding(top = 6.dp, bottom = 10.dp)
+                    ) {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            item(key = "add_story") {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier
+                                        .width(74.dp)
+                                        .clickable(onClick = onOpenCreateStory)
+                                        .testTag("add_story_tile")
+                                ) {
+                                    Box(contentAlignment = Alignment.BottomEnd) {
+                                        UserAvatar(
+                                            imageUrl = myProfile.avatarUrl,
+                                            displayName = myProfile.displayName,
+                                            size = 64.dp,
+                                            showStoryRing = true
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(24.dp)
+                                                .clip(CircleShape)
+                                                .background(onBg)
+                                                .border(2.dp, pageBg, CircleShape),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Add,
+                                                contentDescription = strings.addStory,
+                                                tint = pageBg,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        text = strings.addStory,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                        color = mutedColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            items(stories, key = { it.id }) { story ->
+                                val isOnline = story.authorId in onlineUserIds
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier
+                                        .width(74.dp)
+                                        .clickable { activeStory = story }
+                                ) {
+                                    Box(contentAlignment = Alignment.BottomEnd) {
+                                        UserAvatar(
+                                            imageUrl = story.authorAvatarUrl,
+                                            displayName = story.authorDisplayName,
+                                            size = 62.dp,
+                                            showStoryRing = true
+                                        )
+                                        if (isOnline) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(16.dp)
+                                                    .clip(CircleShape)
+                                                    .background(EmeraldBright)
+                                                    .border(2.dp, pageBg, CircleShape)
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        text = story.authorUsername,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                        color = onBg,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    HorizontalDivider(thickness = 0.7.dp, color = hairline)
+                }
+
+                // Subtle Global / Following pill toggle strip
+                item(key = "feed_filter_row") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FeedPillTab(
+                            label = strings.forYouTab,
+                            selected = feedFilter == "global",
+                            isDark = isDark,
+                            tag = "feed_global_chip",
+                            onClick = { feedFilter = "global" }
+                        )
+                        FeedPillTab(
+                            label = strings.followingTab,
+                            selected = feedFilter == "following",
+                            isDark = isDark,
+                            tag = "feed_following_chip",
+                            onClick = { feedFilter = "following" }
+                        )
+                    }
+                }
+
+                when (postsState) {
+                    is UiState.Loading -> {
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 56.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(color = StoryPink)
+                            }
+                        }
+                    }
+                    is UiState.Error -> {
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp)
+                            ) {
+                                Text(
+                                    postsState.message,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.padding(16.dp)
+                                )
+                            }
+                        }
+                    }
+                    is UiState.Success -> {
+                        val visiblePosts = postsState.data.filter { post ->
+                            post.authorId !in blockedIds &&
+                                (feedFilter == "global" || post.authorId in followingIds || post.authorId == myProfile.userId)
+                        }
+                        if (visiblePosts.isEmpty()) {
+                            item(key = "empty_feed") {
+                                EmptyFeedCard(
+                                    title = strings.feedEmptyTitle,
+                                    subtitle = strings.feedEmptySubtitle,
+                                    cta = strings.createPost,
+                                    isDark = isDark,
+                                    onCta = onOpenCreatePost
+                                )
+                            }
+                        } else {
+                            items(visiblePosts, key = { it.id }) { post ->
+                                val isLiked = "post:${post.id}" in likedKeys
+                                val isSaved = post.id in savedPostIds
+                                val isMine = post.authorId == myProfile.userId
+                                val isFollowingAuthor = post.authorId in followingIds
+                                FeedPostItem(
+                                    post = post,
+                                    isLiked = isLiked,
+                                    isSaved = isSaved,
+                                    isMine = isMine,
+                                    isFollowingAuthor = isFollowingAuthor,
+                                    isDark = isDark,
+                                    onOpenAuthor = { onOpenProfile(post.authorId) },
+                                    onToggleFollow = { onToggleFollowUser(post.authorId) },
+                                    onLike = { onToggleLikePost(post) },
+                                    onComment = { onOpenComments(post) },
+                                    onSave = { onToggleSavePost(post.id) },
+                                    onShare = {
+                                        onSharePost(post)
+                                        val shareText = "${post.caption}\n— @${post.authorUsername} on Indian Instagram"
+                                        val intent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_TEXT, shareText)
+                                        }
+                                        runCatching { context.startActivity(Intent.createChooser(intent, strings.share)) }
+                                    },
+                                    onReport = { onOpenReport("post", post.id, "post by @${post.authorUsername}") },
+                                    onBlock = { onBlockUser(post.authorId) },
+                                    onDelete = { onDeletePost(post.id) },
+                                    onRecordValidView = { onRecordValidView(post) }
+                                )
+                                HorizontalDivider(thickness = 0.6.dp, color = hairline)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    activeStory?.let { story ->
+        StoryViewerDialog(
+            story = story,
+            isMine = story.authorId == myProfile.userId,
+            isLiked = "story:${story.id}" in likedKeys,
+            onDismiss = { activeStory = null },
+            onReact = { onReactStory(story) },
+            onDelete = {
+                onDeleteStory(story.id)
+                activeStory = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun FeedPillTab(
+    label: String,
+    selected: Boolean,
+    isDark: Boolean,
+    tag: String,
+    onClick: () -> Unit
+) {
+    val bgBrush = if (selected) {
+        Brush.linearGradient(listOf(StoryOrange, StoryPink, StoryPurple))
+    } else {
+        Brush.linearGradient(
+            if (isDark) listOf(Color(0xFF1F2421), Color(0xFF1F2421))
+            else listOf(Color(0xFFF3F4F6), Color(0xFFF3F4F6))
+        )
+    }
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(bgBrush)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 7.dp)
+            .testTag(tag),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = if (selected) Color.White else if (isDark) Color(0xFFD1D5DB) else Color(0xFF374151)
+        )
+    }
+}
+
+@Composable
+private fun FeedPostItem(
+    post: Post,
+    isLiked: Boolean,
+    isSaved: Boolean,
+    isMine: Boolean,
+    isFollowingAuthor: Boolean,
+    isDark: Boolean,
+    onOpenAuthor: () -> Unit,
+    onToggleFollow: () -> Unit,
+    onLike: () -> Unit,
+    onComment: () -> Unit,
+    onSave: () -> Unit,
+    onShare: () -> Unit,
+    onReport: () -> Unit,
+    onBlock: () -> Unit,
+    onDelete: () -> Unit,
+    onRecordValidView: () -> Unit = {}
+) {
+    val strings = LocalAppStrings.current
+    val onBg = if (isDark) MaterialTheme.colorScheme.onBackground else Color(0xFF0E1210)
+    val muted = if (isDark) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFF6B7280)
+    val pageBg = if (isDark) MaterialTheme.colorScheme.background else Color.White
+
+    var menuOpen by remember { mutableStateOf(false) }
+    var showDoubleTapHeart by remember { mutableStateOf(false) }
+    var videoPlaying by remember(post.id) { mutableStateOf(false) }
+    val heartTint by animateColorAsState(
+        targetValue = if (isLiked) Color(0xFFEF4444) else onBg,
+        label = "heartTint"
+    )
+    val heartScale by animateFloatAsState(
+        targetValue = if (isLiked) 1.12f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+        label = "heartScale"
+    )
+
+    val isVideo = post.mediaType == "video" ||
+        post.mediaUrl.lowercase().let { it.contains(".mp4") || it.contains(".webm") || it.contains(".mov") }
+
+    LaunchedEffect(showDoubleTapHeart) {
+        if (showDoubleTapHeart) {
+            delay(750)
+            showDoubleTapHeart = false
+        }
+    }
+
+    // Genuine valid view tracking: only count after viewing for 1.5s (server blocks self-views & duplicates)
+    LaunchedEffect(post.id, isMine) {
+        if (!isMine) {
+            delay(1500L)
+            onRecordValidView()
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(pageBg)
+            .padding(bottom = 12.dp)
+            .testTag("post_card_${post.id}")
+    ) {
+        // Post header (matching Screenshot 1)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            UserAvatar(
+                imageUrl = post.authorAvatarUrl,
+                displayName = post.authorDisplayName,
+                size = 38.dp,
+                showStoryRing = true,
+                onClick = onOpenAuthor
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(onClick = onOpenAuthor)
+            ) {
+                Text(
+                    text = post.authorUsername,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    ),
+                    color = onBg,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isVideo) {
+                        Icon(
+                            imageVector = Icons.Rounded.MusicNote,
+                            contentDescription = null,
+                            tint = muted,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Spacer(Modifier.width(3.dp))
+                    } else if (post.location.isNotBlank()) {
+                        Icon(
+                            imageVector = Icons.Rounded.LocationOn,
+                            contentDescription = null,
+                            tint = StoryPink,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Spacer(Modifier.width(2.dp))
+                    }
+                    Text(
+                        text = when {
+                            post.location.isNotBlank() && isVideo -> "${post.location} · Video"
+                            post.location.isNotBlank() -> post.location
+                            isVideo -> "${post.authorDisplayName} · Video"
+                            else -> post.authorDisplayName
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                        color = muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (!isMine) {
+                Surface(
+                    onClick = onToggleFollow,
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (isFollowingAuthor) {
+                        if (isDark) Color(0xFF1F2421) else Color(0xFFF3F4F6)
+                    } else {
+                        Color.Transparent
+                    },
+                    modifier = Modifier
+                        .border(
+                            width = 1.dp,
+                            color = if (isFollowingAuthor) Color.Transparent else if (isDark) Color(0xFF3F4642) else Color(0xFFD1D5DB),
+                            shape = RoundedCornerShape(8.dp)
+                        )
+                        .padding(end = 2.dp)
+                        .testTag("feed_follow_button_${post.id}")
+                ) {
+                    Text(
+                        text = if (isFollowingAuthor) strings.following else strings.follow,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = onBg,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
+            Box {
+                IconButton(onClick = { menuOpen = true }) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = "More options",
+                        tint = onBg
+                    )
+                }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    if (isMine) {
+                        DropdownMenuItem(
+                            text = { Text(strings.delete) },
+                            onClick = { menuOpen = false; onDelete() }
+                        )
+                    } else {
+                        DropdownMenuItem(
+                            text = { Text(strings.report) },
+                            onClick = { menuOpen = false; onReport() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(strings.block) },
+                            onClick = { menuOpen = false; onBlock() }
+                        )
+                    }
+                }
+            }
+        }
+
+        // Edge-to-edge full-width media canvas (Multiple Photo Carousel or Single Photo/Video)
+        val carouselUrls = remember(post.mediaUrls, post.mediaUrl) {
+            post.mediaUrls.filter { it.startsWith("https://") }
+                .ifEmpty { listOfNotNull(post.mediaUrl.takeIf { it.startsWith("https://") }) }
+        }
+        if (carouselUrls.size > 1) {
+            val pagerState = rememberPagerState(pageCount = { carouselUrls.size })
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(4f / 4.2f)
+                        .background(if (isDark) Color(0xFF151917) else Color(0xFFF3F4F6))
+                        .pointerInput(isLiked) {
+                            detectTapGestures(
+                                onDoubleTap = {
+                                    if (!isLiked) onLike()
+                                    showDoubleTapHeart = true
+                                }
+                            )
+                        }
+                ) {
+                    HorizontalPager(
+                        state = pagerState,
+                        modifier = Modifier.fillMaxSize()
+                    ) { page ->
+                        AsyncImage(
+                            model = carouselUrls[page],
+                            contentDescription = "Photo ${page + 1} of ${carouselUrls.size}",
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Color.Black.copy(alpha = 0.65f),
+                        modifier = Modifier.align(Alignment.TopEnd).padding(12.dp)
+                    ) {
+                        Text(
+                            text = "${pagerState.currentPage + 1}/${carouselUrls.size}",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showDoubleTapHeart,
+                        enter = scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(),
+                        exit = scaleOut() + fadeOut(),
+                        modifier = Modifier.align(Alignment.Center)
+                    ) {
+                        Icon(Icons.Rounded.Favorite, contentDescription = null, tint = Color.White, modifier = Modifier.size(88.dp))
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    repeat(carouselUrls.size) { idx ->
+                        val active = pagerState.currentPage == idx
+                        Box(
+                            modifier = Modifier
+                                .padding(horizontal = 3.dp)
+                                .size(if (active) 7.dp else 5.dp)
+                                .clip(CircleShape)
+                                .background(if (active) StoryPink else muted.copy(alpha = 0.4f))
+                        )
+                    }
+                }
+            }
+        } else if (post.mediaUrl.startsWith("https://")) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(4f / 4.2f)
+                    .background(if (isDark) Color(0xFF151917) else Color(0xFFF3F4F6))
+                    .pointerInput(isLiked) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                if (!isLiked) onLike()
+                                showDoubleTapHeart = true
+                            },
+                            onTap = {
+                                if (isVideo) videoPlaying = !videoPlaying
+                            }
+                        )
+                    }
+            ) {
+                if (isVideo && videoPlaying) {
+                    AndroidView(
+                        factory = { ctx ->
+                            VideoView(ctx).apply {
+                                setVideoURI(Uri.parse(post.mediaUrl))
+                                setOnPreparedListener { mp ->
+                                    mp.isLooping = true
+                                    start()
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    AsyncImage(
+                        model = post.mediaUrl,
+                        contentDescription = post.caption.ifBlank { "Shared post" },
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
+                }
+
+                if (isVideo) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Color.Black.copy(alpha = 0.6f),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (videoPlaying) Icons.Rounded.Pause else Icons.Rounded.Videocam,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (videoPlaying) "Playing" else "Video",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White
+                            )
+                        }
+                    }
+
+                    if (!videoPlaying) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.55f),
+                            modifier = Modifier.align(Alignment.Center)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = "Play video",
+                                tint = Color.White,
+                                modifier = Modifier
+                                    .padding(14.dp)
+                                    .size(34.dp)
+                            )
+                        }
+                    }
+                }
+
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showDoubleTapHeart,
+                    enter = scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(),
+                    exit = scaleOut() + fadeOut(),
+                    modifier = Modifier.align(Alignment.Center)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Favorite,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(88.dp)
+                    )
+                }
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(
+                        Brush.linearGradient(listOf(StoryOrange, StoryPink, StoryPurple))
+                    )
+                    .pointerInput(isLiked) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                if (!isLiked) onLike()
+                                showDoubleTapHeart = true
+                            }
+                        )
+                    }
+                    .padding(horizontal = 24.dp, vertical = 34.dp)
+            ) {
+                Text(
+                    text = post.caption,
+                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                    color = Color.White
+                )
+            }
+        }
+
+        // Action row (Screenshot 1: Like, Comment, Share on left, Save on right)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onLike, modifier = Modifier.testTag("like_post_button")) {
+                Icon(
+                    imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                    contentDescription = strings.like,
+                    tint = heartTint,
+                    modifier = Modifier
+                        .size(26.dp)
+                        .scale(heartScale)
+                )
+            }
+            if (post.likesCount > 0) {
+                Text(
+                    text = formatCompactCount(post.likesCount),
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = onBg
+                )
+            }
+            IconButton(onClick = onComment, modifier = Modifier.testTag("comment_post_button")) {
+                Icon(
+                    imageVector = Icons.Outlined.ChatBubbleOutline,
+                    contentDescription = strings.comment,
+                    tint = onBg,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+            if (post.commentsCount > 0) {
+                Text(
+                    text = formatCompactCount(post.commentsCount),
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = onBg
+                )
+            }
+            IconButton(onClick = onShare, modifier = Modifier.testTag("share_post_button")) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.Send,
+                    contentDescription = strings.share,
+                    tint = onBg,
+                    modifier = Modifier.size(23.dp)
+                )
+            }
+            if (post.sharesCount > 0) {
+                Text(
+                    text = formatCompactCount(post.sharesCount),
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = onBg
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = onSave, modifier = Modifier.testTag("save_post_button")) {
+                Icon(
+                    imageVector = if (isSaved) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
+                    contentDescription = if (isSaved) strings.saved else strings.save,
+                    tint = if (isSaved) onBg else onBg,
+                    modifier = Modifier.size(25.dp)
+                )
+            }
+        }
+
+        // Caption + hashtags + timestamp
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            if (post.mediaUrl.startsWith("https://") && post.caption.isNotBlank()) {
+                Text(
+                    text = buildAnnotatedString {
+                        withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = onBg)) {
+                            append(post.authorUsername)
+                            append("  ")
+                        }
+                        withStyle(SpanStyle(color = onBg)) {
+                            append(post.caption)
+                        }
+                    },
+                    style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 19.sp)
+                )
+            }
+            if (post.hashtags.isNotEmpty()) {
+                Text(
+                    text = post.hashtags.joinToString(" ") { "#$it" },
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    color = if (isDark) Color(0xFF93C5FD) else LinkBlue
+                )
+            }
+            val ts = post.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+            Text(
+                text = formatRelativeTime(ts),
+                style = MaterialTheme.typography.labelSmall,
+                color = muted
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyFeedCard(
+    title: String,
+    subtitle: String,
+    cta: String,
+    isDark: Boolean,
+    onCta: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = if (isDark) MaterialTheme.colorScheme.surfaceContainerLow else Color(0xFFF6F7FA),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 18.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.img_empty_feed_1797761944171),
+                contentDescription = "Empty feed illustration",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(180.dp)
+                    .clip(RoundedCornerShape(16.dp)),
+                contentScale = ContentScale.Crop
+            )
+            Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(4.dp))
+            Button(
+                onClick = onCta,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = StoryPink),
+                modifier = Modifier.testTag("empty_feed_create_button")
+            ) {
+                Text(cta, color = Color.White, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun StoryViewerDialog(
+    story: Story,
+    isMine: Boolean,
+    isLiked: Boolean,
+    onDismiss: () -> Unit,
+    onReact: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val strings = LocalAppStrings.current
+    var progress by remember(story.id) { mutableFloatStateOf(0f) }
+    val isVideoStory = story.mediaType == "video" ||
+        story.mediaUrl.lowercase().let { it.contains(".mp4") || it.contains(".webm") || it.contains(".mov") }
+    var audioPlayer by remember(story.id) { mutableStateOf<MediaPlayer?>(null) }
+
+    DisposableEffect(story.id) {
+        if (story.musicAudioUrl.startsWith("https://") && !isVideoStory) {
+            runCatching {
+                MediaPlayer().apply {
+                    setDataSource(story.musicAudioUrl)
+                    setOnPreparedListener { start() }
+                    prepareAsync()
+                    audioPlayer = this
+                }
+            }
+        }
+        onDispose {
+            runCatching { audioPlayer?.stop(); audioPlayer?.release() }
+            audioPlayer = null
+        }
+    }
+
+    LaunchedEffect(story.id) {
+        val totalMs = if (isVideoStory) 15_000L else 6000L
+        val step = 60L
+        var elapsed = 0L
+        while (elapsed < totalMs) {
+            delay(step)
+            elapsed += step
+            progress = (elapsed.toFloat() / totalMs).coerceIn(0f, 1f)
+        }
+        onDismiss()
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+        ) {
+            if (isVideoStory && story.mediaUrl.startsWith("https://")) {
+                AndroidView(
+                    factory = { ctx ->
+                        VideoView(ctx).apply {
+                            setVideoURI(Uri.parse(story.mediaUrl))
+                            setOnPreparedListener { mp -> mp.isLooping = true; start() }
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else if (story.mediaUrl.startsWith("https://")) {
+                AsyncImage(
+                    model = story.mediaUrl,
+                    contentDescription = story.caption,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(listOf(StoryYellow, StoryPink, StoryPurple))
+                        )
+                )
+            }
+
+            if (story.stickerText.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color.White.copy(alpha = 0.92f),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier.align(Alignment.Center)
+                ) {
+                    Text(
+                        text = story.stickerText,
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
+                        color = Color(0xFF0E1210),
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color(0x99000000), Color.Transparent, Color(0xCC000000))
+                        )
+                    )
+            )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        color = Color.White,
+                        trackColor = Color.White.copy(alpha = 0.3f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(50))
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            UserAvatar(story.authorAvatarUrl, story.authorDisplayName, size = 38.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    "@${story.authorUsername}",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                )
+                                val hoursLeft = ((story.expiresAtMs - System.currentTimeMillis()) / 3_600_000L).coerceAtLeast(0L)
+                                Text(
+                                    if (hoursLeft > 0) "${hoursLeft}h left · ${strings.storyExpiresIn}" else strings.storyExpiresIn,
+                                    color = Color.White.copy(alpha = 0.8f),
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                        }
+                        Row {
+                            if (isMine) {
+                                IconButton(onClick = onDelete) {
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = strings.delete, tint = Color.White)
+                                }
+                            }
+                            IconButton(onClick = onDismiss) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Close story", tint = Color.White)
+                            }
+                        }
+                    }
+
+                    if (story.musicTitle.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = Color.Black.copy(alpha = 0.55f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = buildString {
+                                        append(story.musicTitle)
+                                        if (story.musicArtist.isNotBlank()) append(" · ${story.musicArtist}")
+                                    },
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (story.caption.isNotBlank()) {
+                        Text(
+                            text = story.caption,
+                            color = Color.White,
+                            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold)
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = onReact) {
+                            Icon(
+                                imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                                contentDescription = strings.like,
+                                tint = if (isLiked) StoryPink else Color.White,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                        Text(
+                            "${story.reactionsCount} ${strings.storyViewers}",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

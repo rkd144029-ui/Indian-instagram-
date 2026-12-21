@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">Indian Instagram</string>
+    <string name="tagline">जुड़ें। बनाएं। दुनिया से साझा करें।</string>
+    <string name="content_desc_app_logo">Indian Instagram लोगो</string>
+    <string name="content_desc_hero_banner">आधुनिक और भारतीय वास्तुकला कला</string>
+    <string name="content_desc_default_cover">प्रोफ़ाइल कवर बैनर</string>
+    <string name="content_desc_empty_feed">खाली फ़ीड चित्र</string>
+    <string name="error_generic">कुछ गलत हो गया। कृपया पुनः प्रयास करें।</string>
+    <string name="error_username_invalid">यूज़रनेम 3–24 छोटे अक्षर, अंक या अंडरस्कोर होना चाहिए।</string>
+    <string name="error_url_invalid">कृपया मान्य HTTPS URL दर्ज करें।</string>
+</resources>

@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">Indian Instagram</string>
+    <string name="tagline">Connect. Create. Share. Worldwide.</string>
+    <string name="content_desc_app_logo">Indian Instagram logo</string>
+    <string name="content_desc_hero_banner">Editorial skyline and Indian arch artwork</string>
+    <string name="content_desc_default_cover">Profile cover banner</string>
+    <string name="content_desc_empty_feed">Empty feed illustration</string>
+    <string name="error_generic">Something went wrong. Please try again.</string>
+    <string name="error_username_invalid">Username must be 3–24 lowercase letters, numbers, or underscores.</string>
+    <string name="error_url_invalid">Please enter a valid HTTPS URL.</string>
+</resources>

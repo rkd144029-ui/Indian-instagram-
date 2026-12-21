@@ -1,0 +1,82 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidImage() {
+      return request.resource.contentType.matches('image/.*') &&
+             request.resource.size < 15 * 1024 * 1024;
+    }
+
+    function isValidVideo() {
+      return request.resource.contentType.matches('video/.*') &&
+             request.resource.size < 250 * 1024 * 1024;
+    }
+
+    function isValidAudio() {
+      return request.resource.contentType.matches('audio/.*') &&
+             request.resource.size < 20 * 1024 * 1024;
+    }
+
+    // Profile avatars & covers
+    match /users/{userId}/profile/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isOwner(userId) && isValidImage();
+      allow delete: if isOwner(userId);
+    }
+
+    // Feed posts (photos & videos)
+    match /users/{userId}/posts/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isOwner(userId) && (isValidImage() || isValidVideo());
+      allow delete: if isOwner(userId);
+    }
+
+    // Short vertical Reels videos & thumbnails
+    match /users/{userId}/reels/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isOwner(userId) && (isValidVideo() || isValidImage());
+      allow delete: if isOwner(userId);
+    }
+
+    // 24h Stories
+    match /users/{userId}/stories/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isOwner(userId) && (isValidImage() || isValidVideo());
+      allow delete: if isOwner(userId);
+    }
+
+    // Chat media attachments
+    match /users/{userId}/chat/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isOwner(userId) && (isValidImage() || isValidVideo());
+      allow delete: if isOwner(userId);
+    }
+
+    // Instagram Notes music / audio previews
+    match /users/{userId}/notes/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isOwner(userId) && isValidAudio();
+      allow delete: if isOwner(userId);
+    }
+
+    // Creator Shopping product images
+    match /users/{userId}/products/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isOwner(userId) && isValidImage();
+      allow delete: if isOwner(userId);
+    }
+
+    // Default deny everything else
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

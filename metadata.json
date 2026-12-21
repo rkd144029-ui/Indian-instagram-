@@ -1,0 +1,6 @@
+{
+  "name": "Indian Instagram",
+  "description": "Connect. Create. Share. Worldwide. A global social media platform built with Kotlin, Jetpack Compose, and Firebase.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

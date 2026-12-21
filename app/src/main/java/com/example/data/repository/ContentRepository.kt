@@ -1,0 +1,574 @@
+package com.example.data.repository
+
+import com.example.data.firestore.OperationType
+import com.example.data.firestore.deterministicDocId
+import com.example.data.firestore.handleFirestoreError
+import com.example.data.firestore.sanitizeHashtags
+import com.example.data.firestore.sanitizeHttpsUrl
+import com.example.data.model.Comment
+import com.example.data.model.Hashtag
+import com.example.data.model.LikeRecord
+import com.example.data.model.Post
+import com.example.data.model.Reel
+import com.example.data.model.SavedPost
+import com.example.data.model.Story
+import com.example.data.model.UserProfile
+import com.google.firebase.Timestamp
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+
+class ContentRepository(
+    private val db: FirebaseFirestore,
+    private val auth: FirebaseAuth = Firebase.auth
+) {
+    private fun requireUserId(): String =
+        auth.currentUser?.uid
+            ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+
+    fun observePublicPosts(limitCount: Long = 50L): Flow<List<Post>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("posts")
+                .whereEqualTo("visibility", "public")
+                .limit(limitCount)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(Post::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .filter { !it.removed }
+                        .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error -> logFlowError(error, uid, OperationType.LIST, "posts"); throw error }
+        )
+    }
+
+    fun observeUserPosts(authorId: String): Flow<List<Post>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("posts")
+                .whereEqualTo("authorId", authorId)
+                .limit(50)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(Post::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .filter { !it.removed }
+                        .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error -> logFlowError(error, uid, OperationType.LIST, "posts"); throw error }
+        )
+    }
+
+    fun observePublicReels(limitCount: Long = 30L): Flow<List<Reel>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("reels")
+                .whereEqualTo("visibility", "public")
+                .limit(limitCount)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(Reel::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .filter { !it.removed }
+                        .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error -> logFlowError(error, uid, OperationType.LIST, "reels"); throw error }
+        )
+    }
+
+    fun observeActiveStories(): Flow<List<Story>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("stories")
+                .whereEqualTo("audience", "public")
+                .limit(40)
+                .snapshots()
+                .map { snap ->
+                    val now = System.currentTimeMillis()
+                    val all = snap.toObjects(Story::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    // Automatically remove the current user's own expired stories (24h TTL)
+                    all.filter { it.expiresAtMs <= now && it.authorId == uid && it.id.isNotBlank() }
+                        .forEach { expired ->
+                            runCatching { db.collection("stories").document(expired.id).delete() }
+                        }
+                    all.filter { it.expiresAtMs > now }
+                        .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error -> logFlowError(error, uid, OperationType.LIST, "stories"); throw error }
+        )
+    }
+
+    fun observeMyLikes(uid: String): Flow<List<LikeRecord>> =
+        db.collection("likes")
+            .whereEqualTo("userId", uid)
+            .snapshots()
+            .map { it.toObjects(LikeRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+            .catch { error -> logFlowError(error, uid, OperationType.LIST, "likes"); throw error }
+
+    fun observeMySavedPosts(uid: String): Flow<List<SavedPost>> =
+        db.collection("savedPosts")
+            .whereEqualTo("userId", uid)
+            .snapshots()
+            .map { it.toObjects(SavedPost::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+            .catch { error -> logFlowError(error, uid, OperationType.LIST, "savedPosts"); throw error }
+
+    fun observeComments(targetType: String, targetId: String): Flow<List<Comment>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("comments")
+                .whereEqualTo("targetType", targetType)
+                .whereEqualTo("targetId", targetId)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(Comment::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedBy { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error -> logFlowError(error, uid, OperationType.LIST, "comments"); throw error }
+        )
+    }
+
+    fun observeTrendingHashtags(): Flow<List<Hashtag>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("hashtags")
+                .whereGreaterThanOrEqualTo("postsCount", 1L)
+                .limit(20)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(Hashtag::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.postsCount }
+                }
+                .catch { error -> logFlowError(error, uid, OperationType.LIST, "hashtags"); throw error }
+        )
+    }
+
+    suspend fun createPost(
+        author: UserProfile,
+        captionRaw: String,
+        mediaUrlRaw: String,
+        hashtagsRaw: String,
+        visibilityRaw: String,
+        mediaUrlsRaw: List<String> = emptyList(),
+        locationRaw: String = ""
+    ): Result<Unit> {
+        var path = "posts"
+        return try {
+            val uid = requireUserId()
+            val caption = captionRaw.trim().take(1000)
+            val cleanUrls = mediaUrlsRaw.map { sanitizeHttpsUrl(it) }.filter { it.isNotEmpty() }.take(10)
+            val mediaUrl = sanitizeHttpsUrl(mediaUrlRaw).ifEmpty { cleanUrls.firstOrNull().orEmpty() }
+            val finalMediaUrls = if (cleanUrls.isNotEmpty()) cleanUrls else listOfNotNull(mediaUrl.takeIf { it.isNotEmpty() })
+            require(caption.isNotEmpty() || mediaUrl.isNotEmpty()) { "Add a caption or photo/video." }
+            val lowerUrl = mediaUrl.lowercase()
+            val mediaType = when {
+                mediaUrl.isEmpty() -> "text"
+                lowerUrl.contains(".mp4") || lowerUrl.contains(".webm") || lowerUrl.contains(".mov") || lowerUrl.contains(".m3u8") -> "video"
+                else -> "image"
+            }
+            val tags = sanitizeHashtags("$hashtagsRaw $caption")
+            val visibility = if (visibilityRaw == "followers") "followers" else "public"
+            val location = locationRaw.trim().take(100)
+
+            val postRef = db.collection("posts").document()
+            path = postRef.path
+            val batch = db.batch()
+            val payload = mutableMapOf<String, Any>(
+                "authorId" to uid,
+                "authorUsername" to author.username.ifBlank { "creator" },
+                "authorDisplayName" to author.displayName.ifBlank { "Creator" },
+                "authorAvatarUrl" to sanitizeHttpsUrl(author.avatarUrl),
+                "caption" to caption,
+                "mediaUrl" to mediaUrl,
+                "mediaType" to mediaType,
+                "hashtags" to tags,
+                "visibility" to visibility,
+                "likesCount" to 0L,
+                "commentsCount" to 0L,
+                "sharesCount" to 0L,
+                "removed" to false,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (finalMediaUrls.isNotEmpty()) payload["mediaUrls"] = finalMediaUrls
+            if (location.isNotEmpty()) payload["location"] = location
+            batch.set(postRef, payload)
+            batch.update(
+                db.collection("profiles").document(uid),
+                mapOf(
+                    "postsCount" to FieldValue.increment(1L),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+
+            // Index hashtags independently so a tag conflict never fails post publishing
+            tags.take(5).forEach { tag ->
+                incrementHashtagSafe(tag)
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun incrementHashtagSafe(tag: String) {
+        if (!tag.matches(Regex("^[a-z0-9_]{1,40}$"))) return
+        try {
+            val ref = db.collection("hashtags").document(tag)
+            val snap = ref.get().await()
+            if (snap.exists()) {
+                ref.update(
+                    mapOf(
+                        "postsCount" to FieldValue.increment(1L),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                ref.set(
+                    mapOf(
+                        "tag" to tag,
+                        "postsCount" to 1L,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Non-blocking discovery index update
+        }
+    }
+
+    suspend fun createReel(
+        author: UserProfile,
+        captionRaw: String,
+        videoUrlRaw: String,
+        thumbnailUrlRaw: String,
+        hashtagsRaw: String
+    ): Result<Unit> {
+        var path = "reels"
+        return try {
+            val uid = requireUserId()
+            val videoUrl = sanitizeHttpsUrl(videoUrlRaw)
+            require(videoUrl.isNotEmpty()) { "Enter a valid HTTPS video URL (MP4)." }
+            val caption = captionRaw.trim().take(600)
+            val thumbnailUrl = sanitizeHttpsUrl(thumbnailUrlRaw)
+            val tags = sanitizeHashtags("$hashtagsRaw $caption")
+
+            val ref = db.collection("reels").document()
+            path = ref.path
+            ref.set(
+                mapOf(
+                    "authorId" to uid,
+                    "authorUsername" to author.username.ifBlank { "creator" },
+                    "authorDisplayName" to author.displayName.ifBlank { "Creator" },
+                    "authorAvatarUrl" to sanitizeHttpsUrl(author.avatarUrl),
+                    "caption" to caption,
+                    "videoUrl" to videoUrl,
+                    "thumbnailUrl" to thumbnailUrl,
+                    "hashtags" to tags,
+                    "visibility" to "public",
+                    "likesCount" to 0L,
+                    "commentsCount" to 0L,
+                    "sharesCount" to 0L,
+                    "removed" to false,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createStory(
+        author: UserProfile,
+        captionRaw: String,
+        mediaUrlRaw: String,
+        audienceRaw: String,
+        mediaTypeRaw: String = "",
+        stickerTextRaw: String = "",
+        musicTitleRaw: String = "",
+        musicArtistRaw: String = "",
+        musicAudioUrlRaw: String = ""
+    ): Result<Unit> {
+        var path = "stories"
+        return try {
+            val uid = requireUserId()
+            val caption = captionRaw.trim().take(240)
+            val mediaUrl = sanitizeHttpsUrl(mediaUrlRaw)
+            val stickerText = stickerTextRaw.trim().take(60)
+            val musicTitle = musicTitleRaw.trim().take(80)
+            val musicArtist = musicArtistRaw.trim().take(80)
+            val musicAudioUrl = sanitizeHttpsUrl(musicAudioUrlRaw)
+            require(caption.isNotEmpty() || mediaUrl.isNotEmpty() || stickerText.isNotEmpty()) {
+                "Add a story caption, sticker, or photo/video."
+            }
+            val lowerUrl = mediaUrl.lowercase()
+            val mediaType = when {
+                mediaUrl.isEmpty() -> "text"
+                mediaTypeRaw == "video" || lowerUrl.contains(".mp4") || lowerUrl.contains(".webm") || lowerUrl.contains(".mov") -> "video"
+                else -> "image"
+            }
+            val audience = if (audienceRaw == "followers") "followers" else "public"
+            val expiresAtMs = System.currentTimeMillis() + 24L * 60L * 60L * 1000L
+
+            val ref = db.collection("stories").document()
+            path = ref.path
+            val payload = mutableMapOf<String, Any>(
+                "authorId" to uid,
+                "authorUsername" to author.username.ifBlank { "creator" },
+                "authorDisplayName" to author.displayName.ifBlank { "Creator" },
+                "authorAvatarUrl" to sanitizeHttpsUrl(author.avatarUrl),
+                "mediaUrl" to mediaUrl,
+                "mediaType" to mediaType,
+                "caption" to caption,
+                "audience" to audience,
+                "reactionsCount" to 0L,
+                "expiresAtMs" to expiresAtMs,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            if (stickerText.isNotEmpty()) payload["stickerText"] = stickerText
+            if (musicTitle.isNotEmpty()) payload["musicTitle"] = musicTitle
+            if (musicArtist.isNotEmpty()) payload["musicArtist"] = musicArtist
+            if (musicAudioUrl.isNotEmpty()) payload["musicAudioUrl"] = musicAudioUrl
+            ref.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteStory(storyId: String): Result<Unit> = runSafeDelete("stories", storyId)
+    suspend fun deletePost(postId: String): Result<Unit> = runSafeDelete("posts", postId)
+    suspend fun deleteReel(reelId: String): Result<Unit> = runSafeDelete("reels", reelId)
+
+    private suspend fun runSafeDelete(collection: String, docId: String): Result<Unit> {
+        val path = "$collection/$docId"
+        return try {
+            requireUserId()
+            require(docId.isNotBlank()) { "Document ID missing." }
+            db.collection(collection).document(docId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleLike(
+        targetType: String,
+        targetId: String,
+        targetOwnerId: String,
+        actor: UserProfile,
+        currentlyLiked: Boolean,
+        reaction: String = "heart"
+    ): Result<Unit> {
+        var path = "likes"
+        return try {
+            val uid = requireUserId()
+            val likeRef = db.collection("likes").document(deterministicDocId(uid, targetType, targetId))
+            val collection = when (targetType) {
+                "reel" -> "reels"
+                "story" -> "stories"
+                else -> "posts"
+            }
+            val targetRef = db.collection(collection).document(targetId)
+            path = likeRef.path
+            val batch = db.batch()
+            if (currentlyLiked) {
+                batch.delete(likeRef)
+                val countField = if (targetType == "story") "reactionsCount" else "likesCount"
+                val updateMap = if (targetType == "story") {
+                    mapOf(countField to FieldValue.increment(-1L))
+                } else {
+                    mapOf(countField to FieldValue.increment(-1L), "updatedAt" to FieldValue.serverTimestamp())
+                }
+                batch.update(targetRef, updateMap)
+            } else {
+                batch.set(
+                    likeRef,
+                    mapOf(
+                        "userId" to uid,
+                        "targetType" to targetType,
+                        "targetId" to targetId,
+                        "reaction" to reaction.take(16),
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                val countField = if (targetType == "story") "reactionsCount" else "likesCount"
+                val updateMap = if (targetType == "story") {
+                    mapOf(countField to FieldValue.increment(1L))
+                } else {
+                    mapOf(countField to FieldValue.increment(1L), "updatedAt" to FieldValue.serverTimestamp())
+                }
+                batch.update(targetRef, updateMap)
+                if (targetOwnerId.isNotBlank() && targetOwnerId != uid) {
+                    val notifRef = db.collection("notifications").document()
+                    batch.set(
+                        notifRef,
+                        mapOf(
+                            "recipientId" to targetOwnerId,
+                            "actorId" to uid,
+                            "actorUsername" to actor.username.ifBlank { "creator" },
+                            "type" to "like",
+                            "targetId" to targetId,
+                            "message" to "@${actor.username} liked your $targetType",
+                            "read" to false,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleSavePost(postId: String, currentlySaved: Boolean): Result<Unit> {
+        var path = "savedPosts"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("savedPosts").document(deterministicDocId(uid, postId))
+            path = ref.path
+            if (currentlySaved) {
+                ref.delete().await()
+            } else {
+                ref.set(
+                    mapOf(
+                        "userId" to uid,
+                        "postId" to postId,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun incrementShareCount(targetType: String, targetId: String): Result<Unit> {
+        val collection = if (targetType == "reel") "reels" else "posts"
+        val path = "$collection/$targetId"
+        return try {
+            requireUserId()
+            db.collection(collection).document(targetId)
+                .update(
+                    mapOf(
+                        "sharesCount" to FieldValue.increment(1L),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addComment(
+        targetType: String,
+        targetId: String,
+        targetOwnerId: String,
+        actor: UserProfile,
+        textRaw: String,
+        parentCommentId: String = ""
+    ): Result<Unit> {
+        var path = "comments"
+        return try {
+            val uid = requireUserId()
+            val text = textRaw.trim().take(500)
+            require(text.isNotEmpty()) { "Comment cannot be empty." }
+            val commentRef = db.collection("comments").document()
+            val collection = if (targetType == "reel") "reels" else "posts"
+            path = commentRef.path
+            val batch = db.batch()
+            val commentPayload = mutableMapOf<String, Any>(
+                "targetType" to targetType,
+                "targetId" to targetId,
+                "authorId" to uid,
+                "authorUsername" to actor.username.ifBlank { "creator" },
+                "authorAvatarUrl" to sanitizeHttpsUrl(actor.avatarUrl),
+                "text" to text,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (parentCommentId.isNotBlank()) {
+                commentPayload["parentCommentId"] = parentCommentId
+            }
+            batch.set(commentRef, commentPayload)
+            batch.update(
+                db.collection(collection).document(targetId),
+                mapOf(
+                    "commentsCount" to FieldValue.increment(1L),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            if (targetOwnerId.isNotBlank() && targetOwnerId != uid) {
+                batch.set(
+                    db.collection("notifications").document(),
+                    mapOf(
+                        "recipientId" to targetOwnerId,
+                        "actorId" to uid,
+                        "actorUsername" to actor.username.ifBlank { "creator" },
+                        "type" to "comment",
+                        "targetId" to targetId,
+                        "message" to "@${actor.username} commented: ${text.take(80)}",
+                        "read" to false,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    private fun logFlowError(error: Throwable, uid: String, op: OperationType, path: String) {
+        val fsError = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        if (fsError == null && error is CancellationException) return
+        if (auth.currentUser?.uid == uid) {
+            handleFirestoreError(fsError ?: error, op, path)
+        }
+    }
+}
