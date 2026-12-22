@@ -137,7 +137,12 @@ val verifyGoogleServicesConfig by tasks.registering {
   }
 }
 
-tasks.matching { it.name == "preDebugBuild" || it.name == "preReleaseBuild" }.configureEach {
+tasks.matching {
+  it.name == "preDebugBuild" ||
+    it.name == "preReleaseBuild" ||
+    it.name == "processDebugGoogleServices" ||
+    it.name == "processReleaseGoogleServices"
+}.configureEach {
   dependsOn(verifyGoogleServicesConfig)
 }
 
