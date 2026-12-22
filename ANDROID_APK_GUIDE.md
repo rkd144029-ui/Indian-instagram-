@@ -14,12 +14,14 @@ Never commit `.jks` keystores or passwords to Git. To enable automatic signed Re
 
 Note: `app/build.gradle.kts` expects key alias `upload` and reads `KEYSTORE_PATH`, `STORE_PASSWORD`, and `KEY_PASSWORD` from environment variables. Once those 3 secrets are configured, GitHub Actions will also build and upload **`indian-instagram-release-apk`**.
 
-## 2b. Firebase `google-services.json` on GitHub Actions
-If `app/google-services.json` is not committed to your GitHub repository, add one of these repository secrets under **Settings → Secrets and variables → Actions**:
-- `GOOGLE_SERVICES_JSON`: Paste the raw contents of `app/google-services.json`
-- OR `GOOGLE_SERVICES_JSON_BASE64`: Base64-encoded contents (`base64 -w 0 app/google-services.json`)
+## 2b. Fix `"app/google-services.json is missing!"` on GitHub Actions
+Real Firebase configuration is required — never use a fake or placeholder `google-services.json`. On GitHub, supply it using **either** method:
+1. **Recommended (GitHub Secret)**: Open **GitHub Repository → Settings → Secrets and variables → Actions → New repository secret** and add ONE of:
+   - `GOOGLE_SERVICES_JSON`: Raw JSON contents of `app/google-services.json`
+   - `GOOGLE_SERVICES_JSON_BASE64`: Single-line Base64 string (`base64 -w 0 app/google-services.json` on Linux, `base64 -i app/google-services.json | tr -d '\n'` on macOS, or `[Convert]::ToBase64String([IO.File]::ReadAllBytes("app\google-services.json"))` in PowerShell)
+2. **Or Commit directly**: Ensure the real `app/google-services.json` (containing package `com.aistudio.indianinstagram.vkrpzm` and your Firebase `project_id`, `mobilesdk_app_id`, and `api_key`) is committed to the repository.
 
-The workflow verifies it matches `com.aistudio.indianinstagram.vkrpzm` before running tests and building the APK.
+The workflow automatically strips whitespace when decoding Base64, validates the JSON schema/package/project ID/API key, rejects placeholder configs, and runs Gradle with bounded CI memory (`--no-daemon --max-workers=2`, `-Xmx3072m -XX:MaxMetaspaceSize=768m`). Locally, `gradle.properties` sets `-Xmx3584m -XX:MaxMetaspaceSize=1024m`.
 
 ## 3. Build Locally in Android Studio
 1. Open this root folder in Android Studio.
