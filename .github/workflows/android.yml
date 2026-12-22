@@ -148,8 +148,13 @@ jobs:
 
           path, expected_pkg = sys.argv[1], sys.argv[2]
           try:
-              with open(path, "r", encoding="utf-8-sig") as f:
-                  data = json.load(f)
+              with open(path, "rb") as fb:
+                  raw = fb.read()
+              if raw.startswith(b"\xef\xbb\xbf"):
+                  raw = raw[3:]
+                  with open(path, "wb") as fb:
+                      fb.write(raw)
+              data = json.loads(raw.decode("utf-8"))
           except Exception as exc:
               print(f"::error title=Invalid google-services.json::{path} is not valid JSON ({exc}). Check your committed file or GitHub Secret.")
               sys.exit(1)

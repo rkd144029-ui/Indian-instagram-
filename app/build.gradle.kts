@@ -80,6 +80,67 @@ secrets {
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
 
+// Fail fast with a clear message on Debug/Release builds if Firebase config is missing or invalid
+// (without breaking Gradle Sync or modifying AI Studio signingConfigs).
+val verifyGoogleServicesConfig by tasks.registering {
+  group = "verification"
+  description = "Verifies app/google-services.json exists, is valid JSON, and matches applicationId."
+  val configFile = layout.projectDirectory.file("google-services.json").asFile
+  val expectedPackage = android.defaultConfig.applicationId ?: "com.aistudio.indianinstagram.vkrpzm"
+  inputs.property("expectedPackage", expectedPackage)
+  inputs.property("configPath", configFile.absolutePath)
+  outputs.upToDateWhen { false }
+
+  doLast {
+    if (!configFile.exists() || configFile.length() == 0L || configFile.readText(Charsets.UTF_8).isBlank()) {
+      throw GradleException(
+        "Error: app/google-services.json is missing! " +
+          "Real Firebase configuration is required for Firebase Auth, Google Sign-In, and Cloud Firestore. " +
+          "Add your real app/google-services.json (for package '$expectedPackage'), OR on GitHub Actions set " +
+          "the GOOGLE_SERVICES_JSON or GOOGLE_SERVICES_JSON_BASE64 repository secret under " +
+          "Settings -> Secrets and variables -> Actions."
+      )
+    }
+    val jsonText = configFile.readText(Charsets.UTF_8).removePrefix("\uFEFF")
+    val parsed = try {
+      @Suppress("UNCHECKED_CAST")
+      groovy.json.JsonSlurper().parseText(jsonText) as? Map<String, Any?>
+    } catch (e: Exception) {
+      throw GradleException("Error: app/google-services.json is not valid JSON: ${e.message}")
+    } ?: throw GradleException("Error: app/google-services.json must contain a JSON object.")
+
+    @Suppress("UNCHECKED_CAST")
+    val projectInfo = parsed["project_info"] as? Map<String, Any?> ?: emptyMap()
+    val projectId = (projectInfo["project_id"]?.toString() ?: "").trim()
+    val placeholders = setOf("remixed-project-id", "your-project-id", "your_project_id", "placeholder", "fake-project-id")
+    if (projectId.isEmpty() || projectId.lowercase() in placeholders) {
+      throw GradleException(
+        "Error: app/google-services.json has a missing or placeholder project_id ('$projectId'). " +
+          "Supply your real Firebase configuration."
+      )
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    val clients = parsed["client"] as? List<Map<String, Any?>> ?: emptyList()
+    val hasMatchingPackage = clients.any { client ->
+      @Suppress("UNCHECKED_CAST")
+      val clientInfo = client["client_info"] as? Map<String, Any?>
+      @Suppress("UNCHECKED_CAST")
+      val androidInfo = clientInfo?.get("android_client_info") as? Map<String, Any?>
+      androidInfo?.get("package_name")?.toString() == expectedPackage
+    }
+    if (!hasMatchingPackage) {
+      throw GradleException(
+        "Error: app/google-services.json does not contain a Firebase client for package '$expectedPackage'."
+      )
+    }
+  }
+}
+
+tasks.matching { it.name == "preDebugBuild" || it.name == "preReleaseBuild" }.configureEach {
+  dependsOn(verifyGoogleServicesConfig)
+}
+
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
 dependencies {
