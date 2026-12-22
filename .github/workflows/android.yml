@@ -26,90 +26,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 21
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
-
-      - name: Accept Android SDK licenses and install required packages
-        shell: bash
-        run: |
-          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          if [ -z "$SDK_ROOT" ]; then
-            SDK_ROOT="$HOME/Android/Sdk"
-          fi
-          mkdir -p "$SDK_ROOT/licenses"
-          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-
-          SDKMANAGER="$(command -v sdkmanager || true)"
-          if [ -z "$SDKMANAGER" ] && [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
-            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-          fi
-          if [ -z "$SDKMANAGER" ]; then
-            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 4 -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
-          fi
-          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
-            echo "::error::sdkmanager executable not found under $SDK_ROOT"
-            exit 1
-          fi
-
-          chmod +x "$SDKMANAGER" || true
-          echo "Using sdkmanager: $SDKMANAGER"
-          echo "Using SDK_ROOT: $SDK_ROOT"
-
-          # Accept all pending SDK licenses non-interactively (disable pipefail so SIGPIPE from `yes` doesn't fail the step)
-          set +o pipefail
-          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses
-          set -o pipefail
-
-          # Ensure required Android SDK packages matching compileSdk 37.0 & build-tools 37.0.0 are installed
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "cmdline-tools;latest" "platform-tools"
-          if ! "$SDKMANAGER" --sdk_root="$SDK_ROOT" "$COMPILE_SDK_PACKAGE" "$BUILD_TOOLS_PACKAGE"; then
-            echo "::warning::$COMPILE_SDK_PACKAGE not found directly, checking matching android-37 platform package..."
-            PLATFORM_PKG="$("$SDKMANAGER" --sdk_root="$SDK_ROOT" --list 2>/dev/null | grep -oE 'platforms;android-37(\.[0-9]+)?' | head -n 1 || true)"
-            if [ -n "$PLATFORM_PKG" ]; then
-              "$SDKMANAGER" --sdk_root="$SDK_ROOT" "$PLATFORM_PKG" "$BUILD_TOOLS_PACKAGE"
-            else
-              "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-37" "$BUILD_TOOLS_PACKAGE"
-            fi
-          fi
-
-          # Re-accept any licenses introduced by newly installed packages
-          set +o pipefail
-          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses
-          set -o pipefail
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Ensure gradlew is executable
-        run: chmod +x gradlew
-
-      - name: Ensure debug keystore exists for CI debug signing
-        run: |
-          if [ ! -f debug.keystore ]; then
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-          fi
-
-      - name: Ensure .env exists for Secrets Gradle Plugin
-        run: |
-          if [ ! -f .env ] && [ -f .env.example ]; then
-            cp .env.example .env
-          fi
-
+      # Fail fast before spending time downloading JDK/Android SDK if Firebase config is missing or invalid
       - name: Verify or restore Firebase google-services.json
         shell: bash
         env:
@@ -132,7 +49,7 @@ jobs:
           elif has_non_whitespace "${GOOGLE_SERVICES_JSON_BASE64:-}"; then
             if ! printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n\t ' | base64 --decode > "$GS_PATH"; then
               rm -f "$GS_PATH"
-              echo "::error::Failed to decode GOOGLE_SERVICES_JSON_BASE64 secret. Re-encode your real app/google-services.json with 'base64 -w 0 app/google-services.json' and update the GitHub Secret."
+              echo "::error title=Invalid Base64 Secret::Failed to decode GOOGLE_SERVICES_JSON_BASE64. Re-encode your real app/google-services.json using 'base64 -w 0 app/google-services.json' and update the GitHub Secret."
               exit 1
             fi
             echo "Restored $GS_PATH from GOOGLE_SERVICES_JSON_BASE64 GitHub Secret."
@@ -205,11 +122,123 @@ jobs:
           print(f"Verified {path} for project '{project_id}' and package '{expected_pkg}'.")
           PY
 
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Accept Android SDK licenses and install required packages
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -z "$SDK_ROOT" ]; then
+            SDK_ROOT="$HOME/Android/Sdk"
+          fi
+          mkdir -p "$SDK_ROOT/licenses"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ] && [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 4 -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
+          fi
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager executable not found under $SDK_ROOT"
+            exit 1
+          fi
+
+          chmod +x "$SDKMANAGER" || true
+          echo "Using sdkmanager: $SDKMANAGER"
+          echo "Using SDK_ROOT: $SDK_ROOT"
+
+          # Accept all pending SDK licenses non-interactively (disable pipefail so SIGPIPE from `yes` doesn't fail the step)
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses
+          set -o pipefail
+
+          # Ensure required Android SDK packages matching compileSdk 37.0 & build-tools 37.0.0 are installed
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "cmdline-tools;latest" "platform-tools"
+          if ! "$SDKMANAGER" --sdk_root="$SDK_ROOT" "$COMPILE_SDK_PACKAGE" "$BUILD_TOOLS_PACKAGE"; then
+            echo "::warning::$COMPILE_SDK_PACKAGE not found directly, checking matching android-37 platform package..."
+            PLATFORM_PKG="$("$SDKMANAGER" --sdk_root="$SDK_ROOT" --list 2>/dev/null | grep -oE 'platforms;android-37(\.[0-9]+)?' | head -n 1 || true)"
+            if [ -n "$PLATFORM_PKG" ]; then
+              "$SDKMANAGER" --sdk_root="$SDK_ROOT" "$PLATFORM_PKG" "$BUILD_TOOLS_PACKAGE"
+            else
+              "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-37" "$BUILD_TOOLS_PACKAGE"
+            fi
+          fi
+
+          # Re-accept any licenses introduced by newly installed packages
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses
+          set -o pipefail
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure gradlew is executable
+        run: chmod +x gradlew
+
+      - name: Ensure debug keystore exists for CI debug signing
+        shell: bash
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            echo "::notice::Generated ephemeral CI debug.keystore. Register its SHA-1 in Firebase Console if you need Google Sign-In on CI-built Debug APKs."
+            keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA1:|SHA256:" || true
+          fi
+
+      - name: Ensure .env exists for Secrets Gradle Plugin
+        run: |
+          if [ ! -f .env ] && [ -f .env.example ]; then
+            cp .env.example .env
+          fi
+
       - name: Run Unit & Robolectric Tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="$GRADLE_JVM_ARGS" --stacktrace
 
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="$GRADLE_JVM_ARGS" --stacktrace
+
+      - name: Verify Debug APK integrity
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import glob, os, sys, zipfile, hashlib
+          apks = sorted(glob.glob("app/build/outputs/apk/debug/*.apk"))
+          if not apks:
+              print("::error::No Debug APK produced in app/build/outputs/apk/debug/")
+              sys.exit(1)
+          for apk in apks:
+              size = os.path.getsize(apk)
+              if size < 1_000_000:
+                  print(f"::error::{apk} is unexpectedly small ({size} bytes).")
+                  sys.exit(1)
+              with zipfile.ZipFile(apk) as z:
+                  names = set(z.namelist())
+                  for req in ("AndroidManifest.xml", "classes.dex", "resources.arsc"):
+                      if req not in names:
+                          print(f"::error::{apk} is missing {req}.")
+                          sys.exit(1)
+              sha = hashlib.sha256(open(apk, "rb").read()).hexdigest()
+              print(f"Verified Debug APK: {apk} ({size / (1024*1024):.1f} MB, SHA-256: {sha})")
+          PY
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
@@ -254,6 +283,32 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: ./gradlew :app:assembleRelease --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="$GRADLE_JVM_ARGS" --stacktrace
+
+      - name: Verify Signed Release APK integrity
+        if: steps.release_signing.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import glob, os, sys, zipfile, hashlib
+          apks = sorted(glob.glob("app/build/outputs/apk/release/*.apk"))
+          if not apks:
+              print("::error::No Signed Release APK produced in app/build/outputs/apk/release/")
+              sys.exit(1)
+          for apk in apks:
+              size = os.path.getsize(apk)
+              if size < 1_000_000:
+                  print(f"::error::{apk} is unexpectedly small ({size} bytes).")
+                  sys.exit(1)
+              with zipfile.ZipFile(apk) as z:
+                  names = set(z.namelist())
+                  for req in ("AndroidManifest.xml", "classes.dex", "resources.arsc"):
+                      if req not in names:
+                          print(f"::error::{apk} is missing {req}.")
+                          sys.exit(1)
+              sha = hashlib.sha256(open(apk, "rb").read()).hexdigest()
+              print(f"Verified Release APK: {apk} ({size / (1024*1024):.1f} MB, SHA-256: {sha})")
+          PY
 
       - name: Upload Signed Release APK Artifact
         if: steps.release_signing.outputs.enabled == 'true'
