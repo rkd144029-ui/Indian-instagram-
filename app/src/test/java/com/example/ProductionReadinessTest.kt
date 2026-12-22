@@ -133,4 +133,15 @@ class ProductionReadinessTest {
         assertEquals(conversationIdFor("alice", "bob"), conversationIdFor("bob", "alice"))
         assertEquals(listOf("india", "reels"), sanitizeHashtags("#India #REELS india"))
     }
+
+    @Test
+    fun googleSignIn_webClientIdResolvesCleanly() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val clientId = com.example.data.auth.resolveDefaultWebClientId(context)
+        assertNotNull("Web Client ID must resolve", clientId)
+        assertTrue(
+            "Expected valid Google OAuth Web Client ID, got $clientId",
+            clientId!!.endsWith(".apps.googleusercontent.com")
+        )
+    }
 }

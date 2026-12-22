@@ -14,6 +14,13 @@ Never commit `.jks` keystores or passwords to Git. To enable automatic signed Re
 
 Note: `app/build.gradle.kts` expects key alias `upload` and reads `KEYSTORE_PATH`, `STORE_PASSWORD`, and `KEY_PASSWORD` from environment variables. Once those 3 secrets are configured, GitHub Actions will also build and upload **`indian-instagram-release-apk`**.
 
+## 2b. Firebase `google-services.json` on GitHub Actions
+If `app/google-services.json` is not committed to your GitHub repository, add one of these repository secrets under **Settings → Secrets and variables → Actions**:
+- `GOOGLE_SERVICES_JSON`: Paste the raw contents of `app/google-services.json`
+- OR `GOOGLE_SERVICES_JSON_BASE64`: Base64-encoded contents (`base64 -w 0 app/google-services.json`)
+
+The workflow verifies it matches `com.aistudio.indianinstagram.vkrpzm` before running tests and building the APK.
+
 ## 3. Build Locally in Android Studio
 1. Open this root folder in Android Studio.
 2. Let Gradle sync (uses `gradle/libs.versions.toml` and `gradle-9.3.1`).

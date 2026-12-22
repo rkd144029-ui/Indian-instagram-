@@ -8,4 +8,5 @@
     <string name="error_generic">Something went wrong. Please try again.</string>
     <string name="error_username_invalid">Username must be 3–24 lowercase letters, numbers, or underscores.</string>
     <string name="error_url_invalid">Please enter a valid HTTPS URL.</string>
+    <string name="google_web_client_id" translatable="false">934969947645-h2j926tpidioch7tf9avr1mhlgdjivf5.apps.googleusercontent.com</string>
 </resources>
