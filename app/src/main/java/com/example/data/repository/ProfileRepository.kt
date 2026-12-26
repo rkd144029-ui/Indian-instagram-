@@ -1,9 +1,12 @@
 package com.example.data.repository
 
 import com.example.data.firestore.OperationType
+import com.example.data.firestore.buildSearchTokens
 import com.example.data.firestore.deterministicDocId
 import com.example.data.firestore.handleFirestoreError
 import com.example.data.firestore.isValidUsername
+import com.example.data.firestore.normalizeSearchQuery
+import com.example.data.firestore.rankAccountMatch
 import com.example.data.firestore.sanitizeHttpsUrl
 import com.example.data.model.BlockRecord
 import com.example.data.model.FollowRecord
@@ -24,6 +27,12 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+
+data class AccountSearchResult(
+    val accounts: List<UserProfile>,
+    val nextUsernameCursor: String? = null,
+    val hasMore: Boolean = false
+)
 
 class ProfileRepository(
     private val db: FirebaseFirestore,
@@ -73,6 +82,189 @@ class ProfileRepository(
             .snapshots()
             .map { it.toObjects(BlockRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
             .catch { error -> logFlowError(error, uid, OperationType.LIST, "blocks"); throw error }
+
+    fun observeBlockedBy(uid: String): Flow<List<BlockRecord>> =
+        db.collection("blocks")
+            .whereEqualTo("blockedId", uid)
+            .snapshots()
+            .map { it.toObjects(BlockRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+            .catch { error -> logFlowError(error, uid, OperationType.LIST, "blocks_by"); throw error }
+
+    /**
+     * Silently backfills `displayNameLower` + `searchTokens` on older profiles so every
+     * registered account across all devices is immediately searchable globally.
+     */
+    suspend fun syncSearchIndexIfNeeded(profile: UserProfile): Result<Unit> {
+        var path = "profiles"
+        return try {
+            val uid = auth.currentUser?.uid ?: return Result.success(Unit)
+            if (profile.userId != uid || profile.username.isBlank()) return Result.success(Unit)
+            val expectedLower = profile.displayName.trim().lowercase()
+            val expectedTokens = buildSearchTokens(profile.username, profile.displayName)
+            if (profile.displayNameLower == expectedLower && profile.searchTokens == expectedTokens) {
+                return Result.success(Unit)
+            }
+            val docRef = db.collection("profiles").document(uid)
+            path = docRef.path
+            docRef.update(
+                mapOf(
+                    "displayNameLower" to expectedLower,
+                    "searchTokens" to expectedTokens,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Real global Firestore account search:
+     * 1. Exact username lookup via `/usernames/{query}` (guaranteed #1 match across all users)
+     * 2. Username prefix scan (`orderBy("username").startAt(q).endAt(q + "\uf8ff")`)
+     * 3. Display name prefix scan (`orderBy("displayNameLower").startAt(q).endAt(q + "\uf8ff")`)
+     * 4. Partial/middle token lookup (`whereArrayContains("searchTokens", q)`) for e.g. `abhay` -> `701abhaychauhan`
+     * Gracefully tolerates an index that is still building while returning exact/prefix matches.
+     */
+    suspend fun searchAccountsPage(
+        rawQuery: String,
+        pageSize: Int = 20,
+        lastUsernameCursor: String? = null
+    ): Result<AccountSearchResult> {
+        val q = normalizeSearchQuery(rawQuery)
+        return try {
+            requireUserId()
+            val collected = LinkedHashMap<String, UserProfile>()
+            val safeLimit = pageSize.coerceIn(5, 40).toLong()
+
+            if (q.isEmpty()) {
+                var query = db.collection("profiles")
+                    .whereEqualTo("suspended", false)
+                    .orderBy("username")
+                    .limit(safeLimit)
+                if (!lastUsernameCursor.isNullOrBlank()) {
+                    query = query.startAfter(lastUsernameCursor)
+                }
+                val snap = try {
+                    query.get().await()
+                } catch (_: Exception) {
+                    db.collection("profiles")
+                        .whereEqualTo("suspended", false)
+                        .limit(safeLimit)
+                        .get().await()
+                }
+                val list = snap.toObjects(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                list.forEach { if (it.userId.isNotBlank()) collected[it.userId] = it }
+                val nextCursor = list.lastOrNull()?.username?.takeIf { list.size.toLong() == safeLimit }
+                return Result.success(
+                    AccountSearchResult(
+                        accounts = collected.values.sortedWith(
+                            compareByDescending<UserProfile> { it.verified }
+                                .thenByDescending { it.followersCount }
+                        ),
+                        nextUsernameCursor = nextCursor,
+                        hasMore = nextCursor != null
+                    )
+                )
+            }
+
+            // 1. Exact username lookup (first page only)
+            if (lastUsernameCursor.isNullOrBlank() && isValidUsername(q)) {
+                runCatching {
+                    val claim = db.collection("usernames").document(q).get().await()
+                    val exactUid = claim.getString("userId")
+                    if (!exactUid.isNullOrBlank()) {
+                        val doc = db.collection("profiles").document(exactUid).get().await()
+                        val profile = doc.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        if (profile != null && !profile.suspended) {
+                            collected[profile.userId] = profile
+                        }
+                    }
+                }
+            }
+
+            // 2. Username prefix query (works even while secondary composite indexes build)
+            var lastPrefixUsername: String? = null
+            var prefixCount = 0
+            runCatching {
+                var prefixQuery = db.collection("profiles")
+                    .whereEqualTo("suspended", false)
+                    .orderBy("username")
+                    .startAt(q)
+                    .endAt(q + "\uf8ff")
+                    .limit(safeLimit)
+                if (!lastUsernameCursor.isNullOrBlank()) {
+                    prefixQuery = db.collection("profiles")
+                        .whereEqualTo("suspended", false)
+                        .orderBy("username")
+                        .startAfter(lastUsernameCursor)
+                        .endAt(q + "\uf8ff")
+                        .limit(safeLimit)
+                }
+                val snap = prefixQuery.get().await()
+                val items = snap.toObjects(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                prefixCount = items.size
+                lastPrefixUsername = items.lastOrNull()?.username
+                items.forEach { if (it.userId.isNotBlank()) collected[it.userId] = it }
+            }
+
+            // 3. Display name prefix query (first page)
+            if (lastUsernameCursor.isNullOrBlank()) {
+                runCatching {
+                    val snap = db.collection("profiles")
+                        .whereEqualTo("suspended", false)
+                        .orderBy("displayNameLower")
+                        .startAt(q)
+                        .endAt(q + "\uf8ff")
+                        .limit(safeLimit)
+                        .get().await()
+                    snap.toObjects(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .forEach { if (it.userId.isNotBlank()) collected[it.userId] = it }
+                }
+            }
+
+            // 4. Token array-contains query for partial/substring matches (e.g. "abhay" -> "701abhaychauhan")
+            if (lastUsernameCursor.isNullOrBlank() && q.length >= 2) {
+                runCatching {
+                    val snap = db.collection("profiles")
+                        .whereEqualTo("suspended", false)
+                        .whereArrayContains("searchTokens", q)
+                        .limit(safeLimit)
+                        .get().await()
+                    snap.toObjects(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .forEach { if (it.userId.isNotBlank()) collected[it.userId] = it }
+                }
+            }
+
+            // Sort: exact username first, then prefix, then display name, then partial, tie-break verified + followers
+            val ranked = collected.values
+                .filter { !it.suspended }
+                .sortedWith(
+                    compareBy<UserProfile> { rankAccountMatch(it.username, it.displayName, q) }
+                        .thenByDescending { it.verified }
+                        .thenByDescending { it.followersCount }
+                        .thenBy { it.username }
+                )
+
+            val hasMore = prefixCount.toLong() == safeLimit && !lastPrefixUsername.isNullOrBlank()
+            Result.success(
+                AccountSearchResult(
+                    accounts = ranked,
+                    nextUsernameCursor = if (hasMore) lastPrefixUsername else null,
+                    hasMore = hasMore
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, "profiles/search:$q")
+            Result.failure(e)
+        }
+    }
 
     suspend fun checkIsAdmin(uid: String): Boolean {
         val email = auth.currentUser?.email
@@ -133,6 +325,8 @@ class ProfileRepository(
                 "userId" to uid,
                 "username" to username,
                 "displayName" to displayName,
+                "displayNameLower" to displayName.lowercase(),
+                "searchTokens" to buildSearchTokens(username, displayName),
                 "bio" to bio,
                 "avatarUrl" to avatarUrl,
                 "coverUrl" to "",
@@ -194,9 +388,13 @@ class ProfileRepository(
             val coverUrl = sanitizeHttpsUrl(coverUrlRaw)
             val docRef = db.collection("profiles").document(uid)
             path = docRef.path
+            val existingSnap = docRef.get().await()
+            val currentUsername = existingSnap.getString("username").orEmpty()
             docRef.update(
                 mapOf(
                     "displayName" to displayName,
+                    "displayNameLower" to displayName.lowercase(),
+                    "searchTokens" to buildSearchTokens(currentUsername, displayName),
                     "bio" to bio,
                     "avatarUrl" to avatarUrl,
                     "coverUrl" to coverUrl,

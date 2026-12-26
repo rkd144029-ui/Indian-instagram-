@@ -144,4 +144,127 @@ class ProductionReadinessTest {
             clientId!!.endsWith(".apps.googleusercontent.com")
         )
     }
+
+    @Test
+    fun reelDraftStore_persistsDraftsAndPublishedReelsAcrossRestarts() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val owner = "reel_owner_${System.currentTimeMillis()}"
+        val store = com.example.data.local.ReelDraftStore(context)
+
+        val tempVideo = File(context.cacheDir, "sample_reel.mp4").apply { writeBytes(byteArrayOf(0, 1, 2, 3, 4)) }
+        val tempCover = File(context.cacheDir, "sample_cover.jpg").apply { writeBytes(byteArrayOf(5, 6, 7, 8)) }
+
+        // Save Draft
+        val draftRes = store.saveEntry(
+            entry = com.example.data.local.SavedReelEntry(
+                id = "",
+                ownerKey = owner,
+                isDraft = true,
+                videoPath = "",
+                caption = "My Draft Reel",
+                audioTitle = "Desi Lo-Fi Vibes",
+                hideLikeCount = true
+            ),
+            videoUri = Uri.fromFile(tempVideo),
+            coverUri = Uri.fromFile(tempCover),
+            voiceoverUri = null
+        )
+        assertTrue("Draft save failed: $draftRes", draftRes.isSuccess)
+        val draft = draftRes.getOrThrow()
+
+        // Publish Reel locally (survives simulated app restart)
+        val pubRes = store.saveEntry(
+            entry = draft.copy(id = "", isDraft = false, caption = "Published Reel", viewsCount = 0L),
+            videoUri = Uri.fromFile(tempVideo),
+            coverUri = Uri.fromFile(tempCover),
+            voiceoverUri = null
+        )
+        assertTrue("Local reel save failed: $pubRes", pubRes.isSuccess)
+        val published = pubRes.getOrThrow()
+
+        // Fresh store simulates closing & reopening the app
+        val reloadedStore = com.example.data.local.ReelDraftStore(context)
+        val drafts = reloadedStore.loadAll(owner, isDraft = true)
+        val reels = reloadedStore.loadAll(owner, isDraft = false)
+        assertEquals(1, drafts.size)
+        assertEquals("My Draft Reel", drafts.first().caption)
+        assertEquals(1, reels.size)
+        assertEquals("Published Reel", reels.first().caption)
+        assertNotNull("Copied video must exist permanently", reels.first().videoFile)
+        assertNotNull("Copied cover must exist permanently", reels.first().coverFile)
+
+        // Delete removes item permanently
+        reloadedStore.deleteEntry(owner, isDraft = false, id = published.id)
+        assertTrue(com.example.data.local.ReelDraftStore(context).loadAll(owner, isDraft = false).isEmpty())
+
+        tempVideo.delete()
+        tempCover.delete()
+    }
+
+    @Test
+    fun globalAccountSearch_tokensAndRankingMatchExactAndPartialCaseInsensitive() {
+        assertEquals("701abhaychauhan", com.example.data.firestore.normalizeSearchQuery("  @701AbhayChauhan "))
+        assertEquals("abhay", com.example.data.firestore.normalizeSearchQuery("ABHAY"))
+
+        val tokens = com.example.data.firestore.buildSearchTokens("701abhaychauhan", "Abhay Chauhan")
+        assertTrue("Token list must include partial 'abhay' for 701abhaychauhan", "abhay" in tokens)
+        assertTrue("Token list must include 'chauhan'", "chauhan" in tokens)
+        assertTrue("Token list must include exact username", "701abhaychauhan" in tokens)
+        assertTrue("Token list must remain bounded <= 40", tokens.size <= 40)
+
+        // Ranking: exact username ALWAYS beats prefix, display name, and substring matches
+        val exactRank = com.example.data.firestore.rankAccountMatch("701abhaychauhan", "Abhay", "701ABHAYCHAUHAN")
+        val prefixRank = com.example.data.firestore.rankAccountMatch("701abhaychauhan_real", "Abhay", "701abhaychauhan")
+        val displayRank = com.example.data.firestore.rankAccountMatch("creator_x", "Abhay Chauhan", "abhay")
+        val partialRank = com.example.data.firestore.rankAccountMatch("701abhaychauhan", "Creator", "abhay")
+
+        assertEquals(0, exactRank)
+        assertTrue("Exact rank must beat prefix rank", exactRank < prefixRank)
+        assertTrue("Display name prefix beats username middle substring", displayRank <= partialRank)
+        assertTrue("Partial match for 'abhay' must be valid match", partialRank < 99)
+    }
+
+    @Test
+    fun searchHistoryStore_persistsQueriesAccountsRemoveAndClearAll() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val owner = "search_owner_${System.currentTimeMillis()}"
+        val store = com.example.data.local.SearchHistoryStore(context)
+
+        store.addRecentQuery(owner, "abhay")
+        store.addRecentQuery(owner, "701abhaychauhan")
+
+        val peer = com.example.data.model.UserProfile(
+            userId = "peer_abhay",
+            username = "701abhaychauhan",
+            displayName = "Abhay Chauhan",
+            followersCount = 1250L,
+            followingCount = 180L,
+            verified = true,
+            privateAccount = false
+        )
+        store.addRecentAccount(owner, peer)
+
+        // Simulate app restart via fresh store instance
+        val reloaded = com.example.data.local.SearchHistoryStore(context)
+        assertEquals(listOf("701abhaychauhan", "abhay"), reloaded.loadRecentQueries(owner))
+        val accounts = reloaded.loadRecentAccounts(owner)
+        assertEquals(1, accounts.size)
+        assertEquals("701abhaychauhan", accounts.first().username)
+        assertEquals(1250L, accounts.first().followersCount)
+        assertEquals(180L, accounts.first().followingCount)
+        assertTrue(accounts.first().verified)
+
+        reloaded.removeRecentQuery(owner, "abhay")
+        assertEquals(listOf("701abhaychauhan"), reloaded.loadRecentQueries(owner))
+
+        reloaded.removeRecentAccount(owner, "peer_abhay")
+        assertTrue(reloaded.loadRecentAccounts(owner).isEmpty())
+
+        reloaded.addRecentQuery(owner, "jaipur")
+        reloaded.addRecentAccount(owner, peer)
+        reloaded.clearAll(owner)
+        assertTrue(reloaded.loadRecentQueries(owner).isEmpty())
+        assertTrue(reloaded.loadRecentAccounts(owner).isEmpty())
+    }
 }
+

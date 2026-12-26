@@ -86,6 +86,8 @@ service cloud.firestore {
              (!('showActivityStatus' in data) || data.showActivityStatus is bool) &&
              (!('lastSeenAt' in data) || data.lastSeenAt == null || isValidTimestamp(data.lastSeenAt)) &&
              (!('monetizationActive' in data) || data.monetizationActive is bool) &&
+             (!('displayNameLower' in data) || (data.displayNameLower is string && data.displayNameLower.size() <= 80)) &&
+             (!('searchTokens' in data) || (data.searchTokens is list && data.searchTokens.size() <= 45)) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -114,16 +116,19 @@ service cloud.firestore {
       return data.authorId is string && data.authorId.size() <= 128 &&
              data.authorUsername is string && data.authorUsername.size() >= 1 && data.authorUsername.size() <= 30 &&
              data.authorDisplayName is string && data.authorDisplayName.size() >= 1 && data.authorDisplayName.size() <= 60 &&
-             (!('authorAvatarUrl' in data) || isValidUrl(data.authorAvatarUrl)) &&
              data.caption is string && data.caption.size() <= 600 &&
-             data.videoUrl is string && data.videoUrl.size() >= 8 && data.videoUrl.size() <= 1200 &&
-             data.videoUrl.matches('^https://.*') &&
+             data.videoUrl is string && data.videoUrl.size() >= 8 && data.videoUrl.matches('^https://.*') &&
              (!('thumbnailUrl' in data) || isValidUrl(data.thumbnailUrl)) &&
-             isStringListBounded(data.hashtags, 15) &&
+             (!('linkUrl' in data) || isValidUrl(data.linkUrl)) &&
+             (!('productLink' in data) || isValidUrl(data.productLink)) &&
+             data.hashtags is list && data.hashtags.size() <= 15 &&
              data.visibility in ['public', 'followers'] &&
              data.likesCount is int && data.likesCount >= 0 &&
              data.commentsCount is int && data.commentsCount >= 0 &&
              data.sharesCount is int && data.sharesCount >= 0 &&
+             (!('viewsCount' in data) || (data.viewsCount is int && data.viewsCount >= 0)) &&
+             (!('audioVolume' in data) || (data.audioVolume is int && data.audioVolume >= 0 && data.audioVolume <= 100)) &&
+             (!('productPriceInr' in data) || (data.productPriceInr is int && data.productPriceInr >= 0)) &&
              data.removed is bool &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
@@ -340,7 +345,7 @@ service cloud.firestore {
                        incoming().followingCount == 0 &&
                        incoming().postsCount == 0 &&
                        incoming().keys().hasAll(['userId', 'username', 'displayName', 'privateAccount', 'messagePrivacy', 'followersCount', 'followingCount', 'postsCount', 'verified', 'suspended', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'username', 'displayName', 'bio', 'avatarUrl', 'coverUrl', 'privateAccount', 'messagePrivacy', 'followersCount', 'followingCount', 'postsCount', 'verified', 'suspended', 'onlineNow', 'showActivityStatus', 'lastSeenAt', 'monetizationActive', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'username', 'displayName', 'displayNameLower', 'searchTokens', 'bio', 'avatarUrl', 'coverUrl', 'privateAccount', 'messagePrivacy', 'followersCount', 'followingCount', 'postsCount', 'verified', 'suspended', 'onlineNow', 'showActivityStatus', 'lastSeenAt', 'monetizationActive', 'createdAt', 'updatedAt']) &&
                        (!('monetizationActive' in incoming()) || incoming().monetizationActive == false);
       allow update: if isSignedIn() && isValidId(userId) && isValidProfile(incoming()) && (
         // Owner editing own profile details & presence (cannot self-verify, self-unsuspend, or self-monetize)
@@ -350,7 +355,7 @@ service cloud.firestore {
          incoming().verified == existing().verified &&
          incoming().suspended == existing().suspended &&
          (!('monetizationActive' in incoming()) || incoming().monetizationActive == existing().get('monetizationActive', false)) &&
-         incoming().diff(existing()).affectedKeys().hasOnly(['username', 'displayName', 'bio', 'avatarUrl', 'coverUrl', 'privateAccount', 'messagePrivacy', 'followingCount', 'postsCount', 'onlineNow', 'showActivityStatus', 'lastSeenAt', 'updatedAt'])) ||
+         incoming().diff(existing()).affectedKeys().hasOnly(['username', 'displayName', 'displayNameLower', 'searchTokens', 'bio', 'avatarUrl', 'coverUrl', 'privateAccount', 'messagePrivacy', 'followingCount', 'postsCount', 'onlineNow', 'showActivityStatus', 'lastSeenAt', 'updatedAt'])) ||
         // Signed-in peer updating followersCount during follow/unfollow
         (incoming().userId == existing().userId &&
          incoming().createdAt == existing().createdAt &&
@@ -428,20 +433,42 @@ service cloud.firestore {
                        incoming().likesCount == 0 &&
                        incoming().commentsCount == 0 &&
                        incoming().sharesCount == 0 &&
+                       (!('viewsCount' in incoming()) || incoming().viewsCount == 0) &&
                        incoming().keys().hasAll(['authorId', 'authorUsername', 'authorDisplayName', 'caption', 'videoUrl', 'hashtags', 'visibility', 'likesCount', 'commentsCount', 'sharesCount', 'removed', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['authorId', 'authorUsername', 'authorDisplayName', 'authorAvatarUrl', 'caption', 'videoUrl', 'thumbnailUrl', 'hashtags', 'visibility', 'likesCount', 'commentsCount', 'sharesCount', 'removed', 'createdAt', 'updatedAt']);
+                       incoming().keys().hasOnly([
+                         'authorId', 'authorUsername', 'authorDisplayName', 'authorAvatarUrl',
+                         'caption', 'videoUrl', 'thumbnailUrl', 'hashtags', 'visibility',
+                         'likesCount', 'commentsCount', 'sharesCount', 'viewsCount',
+                         'audioTitle', 'audioArtist', 'audioUrl', 'audioVolume',
+                         'trimStartMs', 'trimEndMs', 'overlayText', 'overlayCaption',
+                         'stickerText', 'voiceoverUrl', 'pollQuestion', 'pollOptions',
+                         'promptText', 'taggedPeople', 'location', 'linkUrl',
+                         'isAiGenerated', 'isTrialReel', 'hideLikeCount', 'hideShareCount',
+                         'allowDownloads', 'allowTemplate', 'allowGifts',
+                         'productTitle', 'productPriceInr', 'productLink',
+                         'adLabel', 'reminderText', 'scheduledAtMs', 'highQuality',
+                         'voiceTranslation', 'shareToStory', 'removed', 'createdAt', 'updatedAt'
+                       ]);
       allow update: if isSignedIn() && isValidId(reelId) && isValidReel(incoming()) && (
         (existing().authorId == request.auth.uid &&
          incoming().authorId == existing().authorId &&
          incoming().createdAt == existing().createdAt &&
          incoming().removed == existing().removed &&
-         incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'visibility', 'hashtags', 'updatedAt'])) ||
+         incoming().diff(existing()).affectedKeys().hasOnly([
+           'caption', 'visibility', 'hashtags', 'thumbnailUrl', 'audioTitle',
+           'location', 'linkUrl', 'pollQuestion', 'pollOptions', 'promptText',
+           'taggedPeople', 'isAiGenerated', 'isTrialReel',
+           'hideLikeCount', 'hideShareCount', 'allowDownloads', 'allowTemplate',
+           'allowGifts', 'productTitle', 'productPriceInr', 'productLink',
+           'adLabel', 'reminderText', 'voiceTranslation', 'updatedAt'
+         ])) ||
         (incoming().authorId == existing().authorId &&
          incoming().createdAt == existing().createdAt &&
-         incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'commentsCount', 'sharesCount', 'updatedAt']) &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'commentsCount', 'sharesCount', 'viewsCount', 'updatedAt']) &&
          math.abs(incoming().likesCount - existing().likesCount) <= 1 &&
          math.abs(incoming().commentsCount - existing().commentsCount) <= 1 &&
-         math.abs(incoming().sharesCount - existing().sharesCount) <= 1) ||
+         math.abs(incoming().sharesCount - existing().sharesCount) <= 1 &&
+         math.abs(incoming().get('viewsCount', 0) - existing().get('viewsCount', 0)) <= 1) ||
         (isAdmin() &&
          incoming().authorId == existing().authorId &&
          incoming().createdAt == existing().createdAt &&
@@ -609,8 +636,8 @@ service cloud.firestore {
     // ---- Blocks ----
     match /blocks/{blockId} {
       allow get: if isSignedIn() && isValidId(blockId) &&
-                    (resource == null || resource.data.blockerId == request.auth.uid);
-      allow list: if isSignedIn() && resource.data.blockerId == request.auth.uid;
+                    (resource == null || resource.data.blockerId == request.auth.uid || resource.data.blockedId == request.auth.uid);
+      allow list: if isSignedIn() && (resource.data.blockerId == request.auth.uid || resource.data.blockedId == request.auth.uid);
       allow create: if isSignedIn() && isValidId(blockId) && isValidBlock(incoming()) &&
                        incoming().blockerId == request.auth.uid &&
                        incoming().keys().hasAll(['blockerId', 'blockedId', 'createdAt']) &&

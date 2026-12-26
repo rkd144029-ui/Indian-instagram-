@@ -12,11 +12,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Send
@@ -249,8 +253,14 @@ fun CommentsBottomSheet(
                     modifier = Modifier.padding(vertical = 24.dp)
                 )
             } else {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    comments.take(30).forEach { c ->
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 340.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    comments.take(100).forEach { c ->
                         val isReply = c.parentCommentId.isNotBlank()
                         Row(
                             modifier = Modifier
@@ -281,8 +291,9 @@ fun CommentsBottomSheet(
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier
+                                            .minimumInteractiveComponentSize()
                                             .clickable { replyingTo = c }
-                                            .padding(vertical = 4.dp)
+                                            .padding(vertical = 8.dp, horizontal = 4.dp)
                                     )
                                 }
                             }

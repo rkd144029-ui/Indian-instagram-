@@ -25,8 +25,12 @@ import com.example.data.repository.MonetizationRepository
 import com.example.data.repository.NotesRepository
 import com.example.data.repository.ProfileRepository
 import com.example.data.repository.SocialOpsRepository
+import com.example.data.firestore.normalizeSearchQuery
+import com.example.data.firestore.rankAccountMatch
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,6 +39,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -98,6 +105,33 @@ class SocialViewModel(
             .map { list -> list.map { it.blockedId }.toSet() }
             .catch { error -> unwrapOrThrow(error, "blocks"); emit(emptySet()) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptySet())
+
+    val blockedByIds: StateFlow<Set<String>> =
+        profileRepo.observeBlockedBy(currentUserId)
+            .map { list -> list.map { it.blockerId }.toSet() }
+            .catch { error -> unwrapOrThrow(error, "blockedBy"); emit(emptySet()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptySet())
+
+    val allHiddenBlockedIds: StateFlow<Set<String>> =
+        combine(blockedIds, blockedByIds) { mine, theirs -> mine + theirs }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptySet())
+
+    // Global Account Search state
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _searchState = MutableStateFlow<UiState<List<UserProfile>>>(UiState.Success(emptyList()))
+    val searchState: StateFlow<UiState<List<UserProfile>>> = _searchState.asStateFlow()
+
+    private val _searchHasMore = MutableStateFlow(false)
+    val searchHasMore: StateFlow<Boolean> = _searchHasMore.asStateFlow()
+
+    private val _searchLoadingMore = MutableStateFlow(false)
+    val searchLoadingMore: StateFlow<Boolean> = _searchLoadingMore.asStateFlow()
+
+    private var searchCursor: String? = null
+    private var searchJob: Job? = null
+    private var searchIndexSyncedForUid: String? = null
 
     val likedKeys: StateFlow<Set<String>> =
         contentRepo.observeMyLikes(currentUserId)
@@ -173,6 +207,95 @@ class SocialViewModel(
                 }
             }
         }
+        viewModelScope.launch {
+            myProfileState
+                .map { (it as? UiState.Success)?.data }
+                .filterNotNull()
+                .distinctUntilChanged { a, b -> a.userId == b.userId && a.displayName == b.displayName && a.username == b.username }
+                .collect { profile ->
+                    if (searchIndexSyncedForUid != profile.userId || profile.displayNameLower.isBlank() || profile.searchTokens.isEmpty()) {
+                        searchIndexSyncedForUid = profile.userId
+                        profileRepo.syncSearchIndexIfNeeded(profile)
+                    }
+                }
+        }
+    }
+
+    fun observeProfile(userId: String): Flow<UserProfile?> =
+        profileRepo.observeProfile(userId)
+            .catch { error -> unwrapOrThrow(error, "peerProfile:$userId"); emit(null) }
+
+    fun searchPeople(query: String, immediate: Boolean = false) {
+        _searchQuery.value = query
+        searchJob?.cancel()
+        searchCursor = null
+        _searchHasMore.value = false
+        _searchLoadingMore.value = false
+
+        val normalized = normalizeSearchQuery(query)
+        _searchState.value = UiState.Loading
+        searchJob = viewModelScope.launch {
+            if (!immediate && normalized.isNotEmpty()) {
+                delay(220L)
+            }
+            val result = profileRepo.searchAccountsPage(
+                rawQuery = normalized,
+                pageSize = SEARCH_PAGE_SIZE,
+                lastUsernameCursor = null
+            )
+            result.onSuccess { page ->
+                searchCursor = page.nextUsernameCursor
+                _searchHasMore.value = page.hasMore
+                _searchState.value = UiState.Success(page.accounts)
+            }.onFailure { err ->
+                _searchState.value = UiState.Error(err.localizedMessage ?: "Account search failed")
+            }
+        }
+    }
+
+    fun loadMoreSearchResults() {
+        val cursor = searchCursor ?: return
+        if (_searchLoadingMore.value || !_searchHasMore.value) return
+        val normalized = normalizeSearchQuery(_searchQuery.value)
+        val existing = (_searchState.value as? UiState.Success)?.data ?: emptyList()
+
+        _searchLoadingMore.value = true
+        viewModelScope.launch {
+            val result = profileRepo.searchAccountsPage(
+                rawQuery = normalized,
+                pageSize = SEARCH_PAGE_SIZE,
+                lastUsernameCursor = cursor
+            )
+            result.onSuccess { page ->
+                val merged = LinkedHashMap<String, UserProfile>()
+                existing.forEach { merged[it.userId] = it }
+                page.accounts.forEach { merged[it.userId] = it }
+                val sorted = if (normalized.isEmpty()) {
+                    merged.values.sortedWith(
+                        compareByDescending<UserProfile> { it.verified }
+                            .thenByDescending { it.followersCount }
+                            .thenBy { it.username }
+                    )
+                } else {
+                    merged.values.sortedWith(
+                        compareBy<UserProfile> { rankAccountMatch(it.username, it.displayName, normalized) }
+                            .thenByDescending { it.verified }
+                            .thenByDescending { it.followersCount }
+                            .thenBy { it.username }
+                    )
+                }
+                searchCursor = page.nextUsernameCursor
+                _searchHasMore.value = page.hasMore
+                _searchState.value = UiState.Success(sorted)
+            }.onFailure { err ->
+                _toast.tryEmit(err.localizedMessage ?: "Could not load more accounts")
+            }
+            _searchLoadingMore.value = false
+        }
+    }
+
+    fun clearSearch() {
+        searchPeople("", immediate = true)
     }
 
     fun observeComments(targetType: String, targetId: String): Flow<List<Comment>> =
@@ -186,6 +309,10 @@ class SocialViewModel(
     fun observeUserPosts(userId: String): Flow<List<Post>> =
         contentRepo.observeUserPosts(userId)
             .catch { error -> unwrapOrThrow(error, "userPosts"); emit(emptyList()) }
+
+    fun observeUserReels(userId: String, includePrivate: Boolean = false): Flow<List<Reel>> =
+        contentRepo.observeUserReels(userId, includePrivate = includePrivate)
+            .catch { error -> unwrapOrThrow(error, "userReels"); emit(emptyList()) }
 
     private fun currentProfile(): UserProfile? =
         (myProfileState.value as? UiState.Success)?.data
@@ -263,6 +390,76 @@ class SocialViewModel(
         runAction(successMessage = "Reel published") {
             contentRepo.createReel(me, caption, videoUrl, thumbnailUrl, hashtags)
         }
+    }
+
+    suspend fun publishReelFull(
+        caption: String,
+        videoUrl: String,
+        thumbnailUrl: String,
+        hashtags: String,
+        visibility: String,
+        extras: Map<String, Any>,
+        shareToStory: Boolean
+    ): Result<String> {
+        val me = currentProfile() ?: return Result.failure(IllegalStateException("Profile not loaded yet."))
+        _isBusy.value = true
+        return try {
+            val res = contentRepo.createReelFull(
+                author = me,
+                captionRaw = caption,
+                videoUrlRaw = videoUrl,
+                thumbnailUrlRaw = thumbnailUrl,
+                hashtagsRaw = hashtags,
+                visibilityRaw = visibility,
+                extras = extras
+            )
+            res.onSuccess {
+                if (shareToStory) {
+                    val storyMedia = thumbnailUrl.ifBlank { videoUrl }
+                    contentRepo.createStory(
+                        author = me,
+                        captionRaw = caption.ifBlank { "New Reel" }.take(200),
+                        mediaUrlRaw = storyMedia,
+                        audienceRaw = visibility,
+                        mediaTypeRaw = if (thumbnailUrl.isNotBlank()) "image" else "video",
+                        stickerTextRaw = "New Reel",
+                        musicTitleRaw = (extras["audioTitle"] as? String).orEmpty(),
+                        musicArtistRaw = (extras["audioArtist"] as? String).orEmpty(),
+                        musicAudioUrlRaw = (extras["audioUrl"] as? String).orEmpty()
+                    )
+                }
+                _toast.tryEmit("Reel सफलतापूर्वक Publish हुई!")
+            }.onFailure {
+                _toast.tryEmit(it.localizedMessage ?: "Reel publish failed")
+            }
+            res
+        } finally {
+            _isBusy.value = false
+        }
+    }
+
+    fun updateReel(
+        reelId: String,
+        caption: String,
+        hashtags: String,
+        visibility: String,
+        location: String,
+        hideLikeCount: Boolean,
+        hideShareCount: Boolean,
+        allowDownloads: Boolean,
+        allowTemplate: Boolean
+    ) = runAction(successMessage = "Reel updated") {
+        contentRepo.updateReel(
+            reelId = reelId,
+            captionRaw = caption,
+            hashtagsRaw = hashtags,
+            visibilityRaw = visibility,
+            locationRaw = location,
+            hideLikeCount = hideLikeCount,
+            hideShareCount = hideShareCount,
+            allowDownloads = allowDownloads,
+            allowTemplate = allowTemplate
+        )
     }
 
     fun createStory(
@@ -490,5 +687,6 @@ class SocialViewModel(
     private companion object {
         const val TAG = "SocialVM"
         const val STOP_TIMEOUT_MS = 5000L
+        const val SEARCH_PAGE_SIZE = 20
     }
 }

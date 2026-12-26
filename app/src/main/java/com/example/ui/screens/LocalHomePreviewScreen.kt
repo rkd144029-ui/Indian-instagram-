@@ -117,7 +117,17 @@ import com.example.R
 import com.example.core.i18n.AppLanguage
 import com.example.core.i18n.LocalAppStrings
 import com.example.data.auth.AccountSession
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.pager.VerticalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.runtime.LaunchedEffect
 import com.example.data.auth.onGoogleSignInClicked
+import com.example.data.local.ReelDraftStore
+import com.example.data.local.SavedReelEntry
 import com.example.data.storage.StorageRepository
 import com.example.ui.components.BrandLogoMark
 import com.example.ui.components.ProfileHighlightsSection
@@ -165,7 +175,14 @@ fun LocalHomeScreen(
     var isConnecting by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
 
-    // Real local media preview state for testing/previewing picked photos & videos before connecting cloud
+    val ownerKey = "local_${session.username}"
+    val reelStore = remember(context) { ReelDraftStore(context) }
+    var savedReels by remember(ownerKey) { mutableStateOf(reelStore.loadAll(ownerKey, isDraft = false)) }
+    var showReelEditor by remember { mutableStateOf(false) }
+    var editorInitialVideoUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedLocalReelId by remember { mutableStateOf<String?>(null) }
+
+    // Real local media preview state for testing/previewing picked photos before connecting cloud
     var previewMediaUri by remember { mutableStateOf<Uri?>(null) }
     var previewIsVideo by remember { mutableStateOf(false) }
     var pendingCameraPhotoUri by remember { mutableStateOf<Uri?>(null) }
@@ -204,9 +221,8 @@ fun LocalHomeScreen(
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            previewMediaUri = uri
-            previewIsVideo = true
-            selectedTab = 1
+            editorInitialVideoUri = uri
+            showReelEditor = true
         }
     }
 
@@ -224,9 +240,8 @@ fun LocalHomeScreen(
         ActivityResultContracts.CaptureVideo()
     ) { saved ->
         if (saved && pendingCameraVideoUri != null) {
-            previewMediaUri = pendingCameraVideoUri
-            previewIsVideo = true
-            selectedTab = 1
+            editorInitialVideoUri = pendingCameraVideoUri
+            showReelEditor = true
         }
     }
 
@@ -410,13 +425,25 @@ fun LocalHomeScreen(
                                 onClearPreview = { previewMediaUri = null }
                             )
                             1 -> LocalReelsPane(
-                                videoUri = if (previewIsVideo) previewMediaUri else null,
+                                savedReels = savedReels,
+                                initialReelId = selectedLocalReelId,
                                 isFullScreen = isReelsFullScreen,
                                 onToggleFullScreen = { isReelsFullScreen = !isReelsFullScreen },
-                                onPickVideo = {
-                                    videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                                onOpenReelEditor = {
+                                    editorInitialVideoUri = null
+                                    showReelEditor = true
                                 },
-                                onRecordVideo = launchCameraVideo
+                                onRecordVideo = launchCameraVideo,
+                                onDeleteReel = { id ->
+                                    savedReels = reelStore.deleteEntry(ownerKey, isDraft = false, id = id)
+                                },
+                                onToggleLike = { entry ->
+                                    val bumped = entry.copy(likesCount = if (entry.likesCount > 0L) entry.likesCount - 1L else 1L)
+                                    savedReels = reelStore.updateMetadata(ownerKey, isDraft = false, bumped)
+                                },
+                                onRecordView = { entry ->
+                                    savedReels = reelStore.updateMetadata(ownerKey, isDraft = false, entry.copy(viewsCount = entry.viewsCount + 1L))
+                                }
                             )
                             2 -> LocalMessagesPane(session = session)
                             3 -> LocalExplorePane()
@@ -427,6 +454,7 @@ fun LocalHomeScreen(
                             )
                             5 -> LocalProfilePane(
                                 session = session,
+                                savedReels = savedReels,
                                 language = language,
                                 themeMode = themeMode,
                                 isConnecting = isConnecting,
@@ -438,10 +466,18 @@ fun LocalHomeScreen(
                                 onSelectThemeMode = onSelectThemeMode,
                                 onUpdateProfile = onUpdateLocalProfile,
                                 onOpenUploadVideo = {
-                                    videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                                    editorInitialVideoUri = null
+                                    showReelEditor = true
                                 },
                                 onOpenUploadPhoto = {
                                     photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                },
+                                onOpenReel = { id ->
+                                    selectedLocalReelId = id
+                                    switchTab(1)
+                                },
+                                onDeleteReel = { id ->
+                                    savedReels = reelStore.deleteEntry(ownerKey, isDraft = false, id = id)
                                 },
                                 onConnectGoogle = startGoogleConnect,
                                 onLogout = onLogout
@@ -457,7 +493,8 @@ fun LocalHomeScreen(
         CreateMenuPopup(
             onDismiss = { showCreateMenu = false },
             onSelectReel = {
-                videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                editorInitialVideoUri = null
+                showReelEditor = true
             },
             onSelectPost = {
                 photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -467,6 +504,23 @@ fun LocalHomeScreen(
             },
             onSelectLive = {
                 showLiveSetup = true
+            }
+        )
+    }
+
+    if (showReelEditor) {
+        ReelEditorFlow(
+            ownerKey = ownerKey,
+            isLocalMode = true,
+            initialVideoUri = editorInitialVideoUri,
+            onDismiss = {
+                showReelEditor = false
+                editorInitialVideoUri = null
+            },
+            onSavedLocalReel = { entry ->
+                savedReels = reelStore.loadAll(ownerKey, isDraft = false)
+                selectedLocalReelId = entry.id
+                switchTab(1)
             }
         )
     }
@@ -627,86 +681,141 @@ private fun LocalHomeFeedPane(
 
 @Composable
 private fun LocalReelsPane(
-    videoUri: Uri?,
+    savedReels: List<SavedReelEntry>,
+    initialReelId: String?,
     isFullScreen: Boolean,
     onToggleFullScreen: () -> Unit,
-    onPickVideo: () -> Unit,
-    onRecordVideo: () -> Unit
+    onOpenReelEditor: () -> Unit,
+    onRecordVideo: () -> Unit,
+    onDeleteReel: (String) -> Unit,
+    onToggleLike: (SavedReelEntry) -> Unit,
+    onRecordView: (SavedReelEntry) -> Unit
 ) {
     val strings = LocalAppStrings.current
-    var isPlaying by remember(videoUri) { mutableStateOf(true) }
-    var videoViewRef by remember(videoUri) { mutableStateOf<VideoView?>(null) }
-
-    DisposableEffect(videoUri) {
-        onDispose {
-            runCatching { videoViewRef?.stopPlayback() }
-            videoViewRef = null
-        }
-    }
+    val context = LocalContext.current
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        if (videoUri != null) {
-            AndroidView(
-                factory = { ctx ->
-                    VideoView(ctx).apply {
-                        setVideoURI(videoUri)
-                        setOnPreparedListener { mp ->
-                            mp.isLooping = true
-                            if (isPlaying) start()
-                        }
-                        videoViewRef = this
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable {
-                        isPlaying = !isPlaying
-                        runCatching {
-                            if (isPlaying) videoViewRef?.start() else videoViewRef?.pause()
-                        }
-                    }
-            )
+        if (savedReels.isNotEmpty()) {
+            val pagerState = rememberPagerState(pageCount = { savedReels.size })
+            LaunchedEffect(initialReelId, savedReels) {
+                if (!initialReelId.isNullOrBlank()) {
+                    val idx = savedReels.indexOfFirst { it.id == initialReelId }
+                    if (idx >= 0) pagerState.scrollToPage(idx)
+                }
+            }
+            VerticalPager(
+                state = pagerState,
+                key = { idx -> savedReels[idx].id },
+                modifier = Modifier.fillMaxSize()
+            ) { page ->
+                val reel = savedReels[page]
+                val isActive = pagerState.currentPage == page
+                var isPlaying by remember(reel.id) { mutableStateOf(true) }
+                var videoViewRef by remember(reel.id) { mutableStateOf<VideoView?>(null) }
 
-            // Bottom Play/Pause + Full Screen controls
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000))))
-                    .padding(horizontal = 16.dp, vertical = 18.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Surface(
-                        onClick = {
-                            isPlaying = !isPlaying
-                            runCatching {
-                                if (isPlaying) videoViewRef?.start() else videoViewRef?.pause()
-                            }
-                        },
-                        shape = CircleShape,
-                        color = Color.White.copy(alpha = 0.22f)
-                    ) {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (isPlaying) "Pause" else "Play",
-                            tint = Color.White,
-                            modifier = Modifier.padding(10.dp).size(26.dp)
-                        )
-                    }
-                    Column {
-                        Text("Local Video Preview", color = Color.White, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
-                        Text("Tap to Play / Pause", color = Color.White.copy(alpha = 0.78f), style = MaterialTheme.typography.labelSmall)
+                LaunchedEffect(isActive, reel.id) {
+                    if (isActive) {
+                        kotlinx.coroutines.delay(1500L)
+                        onRecordView(reel)
                     }
                 }
-                IconButton(onClick = onToggleFullScreen, modifier = Modifier.testTag("local_reel_fullscreen_button")) {
-                    Icon(
-                        imageVector = if (isFullScreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
-                        contentDescription = if (isFullScreen) "Exit full screen" else "Full screen",
-                        tint = Color.White,
-                        modifier = Modifier.size(28.dp)
-                    )
+                LaunchedEffect(isActive, isPlaying, videoViewRef) {
+                    runCatching {
+                        if (isActive && isPlaying) videoViewRef?.start() else videoViewRef?.pause()
+                    }
+                }
+                DisposableEffect(reel.id) {
+                    onDispose {
+                        runCatching { videoViewRef?.stopPlayback() }
+                        videoViewRef = null
+                    }
+                }
+
+                Box(modifier = Modifier.fillMaxSize()) {
+                    val videoFile = reel.videoFile
+                    if (videoFile != null) {
+                        AndroidView(
+                            factory = { ctx ->
+                                VideoView(ctx).apply {
+                                    setVideoURI(Uri.fromFile(videoFile))
+                                    setOnPreparedListener { mp ->
+                                        mp.isLooping = true
+                                        if (reel.trimStartMs > 0L) seekTo(reel.trimStartMs.toInt())
+                                        if (isActive && isPlaying) start()
+                                    }
+                                    videoViewRef = this
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clickable {
+                                    isPlaying = !isPlaying
+                                    runCatching {
+                                        if (isPlaying) videoViewRef?.start() else videoViewRef?.pause()
+                                    }
+                                }
+                        )
+                    }
+                    if (!isPlaying) {
+                        Surface(shape = CircleShape, color = Color.Black.copy(alpha = 0.55f), modifier = Modifier.align(Alignment.Center)) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = Color.White, modifier = Modifier.padding(14.dp).size(36.dp))
+                        }
+                    }
+                    if (reel.overlayText.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color.Black.copy(alpha = 0.58f),
+                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 74.dp, start = 24.dp, end = 24.dp)
+                        ) {
+                            Text(reel.overlayText, color = Color.White, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold), modifier = Modifier.padding(10.dp))
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xD9000000))))
+                            .padding(start = 14.dp, end = 6.dp, bottom = 18.dp, top = 28.dp),
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = Color(0xFFFCAF45), modifier = Modifier.size(14.dp))
+                                Text(reel.audioTitle.ifBlank { "Original audio" }, color = Color.White, style = MaterialTheme.typography.labelSmall)
+                                Icon(Icons.Rounded.Visibility, contentDescription = null, tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(14.dp))
+                                Text("${reel.viewsCount}", color = Color.White, style = MaterialTheme.typography.labelSmall)
+                            }
+                            if (reel.stickerText.isNotBlank()) {
+                                Surface(shape = RoundedCornerShape(50), color = StoryPink) {
+                                    Text(reel.stickerText, color = Color.White, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
+                                }
+                            }
+                            if (reel.caption.isNotBlank()) {
+                                Text(reel.caption, color = Color.White, style = MaterialTheme.typography.bodyMedium, maxLines = 3)
+                            }
+                            if (reel.hashtags.isNotBlank()) {
+                                Text(reel.hashtags, color = Color(0xFFFDE047), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                            }
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            IconButton(onClick = { onToggleLike(reel) }) {
+                                Icon(
+                                    if (reel.likesCount > 0L) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                                    contentDescription = "Like",
+                                    tint = if (reel.likesCount > 0L) Color(0xFFFF2D55) else Color.White
+                                )
+                            }
+                            if (!reel.hideLikeCount) {
+                                Text("${reel.likesCount}", color = Color.White, style = MaterialTheme.typography.labelSmall)
+                            }
+                            IconButton(onClick = { shareReelExternal(context, null, reel.caption, "") }) {
+                                Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = "Share", tint = Color.White)
+                            }
+                            IconButton(onClick = { onDeleteReel(reel.id) }) {
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete Reel", tint = Color(0xFFFCA5A5))
+                            }
+                        }
+                    }
                 }
             }
         } else {
@@ -729,20 +838,20 @@ private fun LocalReelsPane(
                 }
                 Text(strings.navReels, color = Color.White, style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold))
                 Text(
-                    "Pick or record a video to watch in full screen with Play & Pause controls.",
+                    "Upload & edit Reels permanently on your Profile with Music, Trim, Text, Voiceover, Cover & Drafts.",
                     color = Color.White.copy(alpha = 0.78f),
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
-                        onClick = onPickVideo,
+                        onClick = onOpenReelEditor,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = StoryPink),
                         modifier = Modifier.weight(1f).testTag("local_reels_pick_video_button")
                     ) {
                         Icon(Icons.Rounded.VideoLibrary, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Gallery Video", color = Color.White, maxLines = 1)
+                        Text("Create Reel", color = Color.White, maxLines = 1)
                     }
                     OutlinedButton(
                         onClick = onRecordVideo,
@@ -766,7 +875,7 @@ private fun LocalReelsPane(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            IconButton(onClick = onPickVideo) {
+            IconButton(onClick = onOpenReelEditor) {
                 Icon(Icons.Rounded.Add, contentDescription = strings.createReel, tint = Color.White, modifier = Modifier.size(28.dp))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -886,9 +995,10 @@ private fun LocalExplorePane() {
                 }
                 Text("Explore & Search", style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold), color = onBg)
                 Text(
-                    "Search creators, reels, posts & trending hashtags.",
+                    "Sign in with Google to search all real registered accounts globally by username or display name.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = onBg.copy(alpha = 0.68f)
+                    color = onBg.copy(alpha = 0.68f),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
                 )
             }
         }
@@ -930,6 +1040,7 @@ private fun LocalEarnLockedPane(
 @Composable
 private fun LocalProfilePane(
     session: AccountSession,
+    savedReels: List<SavedReelEntry>,
     language: AppLanguage,
     themeMode: AppThemeMode,
     isConnecting: Boolean,
@@ -940,6 +1051,8 @@ private fun LocalProfilePane(
     onUpdateProfile: (fullName: String, bio: String, avatarUri: String) -> Unit,
     onOpenUploadVideo: () -> Unit,
     onOpenUploadPhoto: () -> Unit,
+    onOpenReel: (String) -> Unit,
+    onDeleteReel: (String) -> Unit,
     onConnectGoogle: () -> Unit,
     onLogout: () -> Unit
 ) {
@@ -1011,7 +1124,7 @@ private fun LocalProfilePane(
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(session.fullName, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = onBg)
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    LocalStat("0", strings.posts.lowercase(), onBg, muted)
+                                    LocalStat("${savedReels.size}", strings.reels.lowercase(), onBg, muted)
                                     LocalStat("0", strings.followers.lowercase(), onBg, muted)
                                     LocalStat("0", strings.following.lowercase(), onBg, muted)
                                 }
@@ -1107,37 +1220,100 @@ private fun LocalProfilePane(
                 }
 
                 item(key = "grid_empty_state") {
-                    val (emptyIcon, emptyTitle, emptySubtitle) = when (selectedGridTab) {
-                        1 -> Triple(Icons.Outlined.VideoLibrary, "No Reels yet", "Tap Upload Video above to share your first reel.")
-                        2 -> Triple(Icons.Outlined.BookmarkBorder, "No Saved posts", "Posts you save will show up here.")
-                        3 -> Triple(Icons.Outlined.AccountBox, "Photos of you", "When people tag you in photos, they will appear here.")
-                        else -> Triple(Icons.Rounded.PhotoLibrary, "Share Photos", "When you share photos, they will appear on your profile.")
-                    }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 32.dp, vertical = 42.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(62.dp)
-                                .border(1.4.dp, onBg.copy(alpha = 0.55f), CircleShape),
-                            contentAlignment = Alignment.Center
+                    if (selectedGridTab == 1 && savedReels.isNotEmpty()) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.padding(top = 2.dp)
                         ) {
-                            Icon(emptyIcon, contentDescription = null, tint = onBg, modifier = Modifier.size(28.dp))
+                            savedReels.chunked(3).forEach { rowItems ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    rowItems.forEach { reel ->
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .aspectRatio(9f / 16f)
+                                                .background(Color(0xFF18181B))
+                                                .clickable { onOpenReel(reel.id) }
+                                        ) {
+                                            val cov = reel.coverFile
+                                            if (cov != null) {
+                                                AsyncImage(
+                                                    model = cov,
+                                                    contentDescription = reel.caption,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                    contentScale = ContentScale.Crop
+                                                )
+                                            } else {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .background(Brush.verticalGradient(listOf(StoryPurple, ChatPink)))
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { onDeleteReel(reel.id) },
+                                                modifier = Modifier.align(Alignment.TopEnd)
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.DeleteOutline,
+                                                    contentDescription = "Delete Reel",
+                                                    tint = Color(0xFFFCA5A5),
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                            Row(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomStart)
+                                                    .fillMaxWidth()
+                                                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000))))
+                                                    .padding(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                                Text("${reel.viewsCount}", color = Color.White, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
+                                            }
+                                        }
+                                    }
+                                    repeat(3 - rowItems.size) { Spacer(Modifier.weight(1f)) }
+                                }
+                            }
                         }
-                        Text(
-                            text = emptyTitle,
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = onBg
-                        )
-                        Text(
-                            text = emptySubtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = muted
-                        )
+                    } else {
+                        val (emptyIcon, emptyTitle, emptySubtitle) = when (selectedGridTab) {
+                            1 -> Triple(Icons.Outlined.VideoLibrary, "No Reels yet", "Tap Upload Video above to share your first reel.")
+                            2 -> Triple(Icons.Outlined.BookmarkBorder, "No Saved posts", "Posts you save will show up here.")
+                            3 -> Triple(Icons.Outlined.AccountBox, "Photos of you", "When people tag you in photos, they will appear here.")
+                            else -> Triple(Icons.Rounded.PhotoLibrary, "Share Photos", "When you share photos, they will appear on your profile.")
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 32.dp, vertical = 42.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(62.dp)
+                                    .border(1.4.dp, onBg.copy(alpha = 0.55f), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(emptyIcon, contentDescription = null, tint = onBg, modifier = Modifier.size(28.dp))
+                            }
+                            Text(
+                                text = emptyTitle,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = onBg
+                            )
+                            Text(
+                                text = emptySubtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = muted
+                            )
+                        }
                     }
                 }
             }

@@ -139,6 +139,9 @@ fun ProfileScreen(
     onOpenCreatePost: () -> Unit = {},
     onOpenCreateStory: () -> Unit = {},
     onOpenReels: () -> Unit = {},
+    onOpenReel: (String) -> Unit = { onOpenReels() },
+    onEditReel: (Reel) -> Unit = {},
+    onDeleteReel: (String) -> Unit = {},
     onToggleFollow: () -> Unit,
     onToggleBlock: () -> Unit,
     onMessageClick: () -> Unit,
@@ -647,12 +650,15 @@ fun ProfileScreen(
                                         reels.chunked(3).forEach { rowItems ->
                                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                                                 rowItems.forEach { reel ->
+                                                    var showReelMenu by remember(reel.id) { mutableStateOf(false) }
+                                                    var showDeleteConfirm by remember(reel.id) { mutableStateOf(false) }
                                                     Box(
                                                         modifier = Modifier
                                                             .weight(1f)
-                                                            .aspectRatio(9f / 14f)
+                                                            .aspectRatio(9f / 16f)
                                                             .background(Color(0xFF18181B))
-                                                            .clickable(onClick = onOpenReels)
+                                                            .clickable { onOpenReel(reel.id) }
+                                                            .testTag("profile_reel_tile_${reel.id}")
                                                     ) {
                                                         if (reel.thumbnailUrl.startsWith("https://")) {
                                                             AsyncImage(
@@ -668,19 +674,112 @@ fun ProfileScreen(
                                                                     .background(Brush.verticalGradient(listOf(StoryPurple, ChatPink)))
                                                             )
                                                         }
-                                                        Row(
+
+                                                        // Status badge for non-public / trial / scheduled reels
+                                                        val badge = when {
+                                                            reel.isTrialReel -> "Trial"
+                                                            reel.scheduledAtMs > System.currentTimeMillis() -> "Sched"
+                                                            reel.visibility == "followers" -> "Followers"
+                                                            else -> null
+                                                        }
+                                                        if (badge != null) {
+                                                            Surface(
+                                                                shape = RoundedCornerShape(6.dp),
+                                                                color = Color.Black.copy(alpha = 0.68f),
+                                                                modifier = Modifier
+                                                                    .align(Alignment.TopStart)
+                                                                    .padding(5.dp)
+                                                            ) {
+                                                                Text(
+                                                                    badge,
+                                                                    color = Color(0xFFFDE047),
+                                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                                                )
+                                                            }
+                                                        }
+
+                                                        if (isOwnProfile) {
+                                                            Box(modifier = Modifier.align(Alignment.TopEnd)) {
+                                                                IconButton(onClick = { showReelMenu = true }) {
+                                                                    Icon(
+                                                                        Icons.Rounded.MoreVert,
+                                                                        contentDescription = "Reel options",
+                                                                        tint = Color.White,
+                                                                        modifier = Modifier.size(18.dp)
+                                                                    )
+                                                                }
+                                                                DropdownMenu(
+                                                                    expanded = showReelMenu,
+                                                                    onDismissRequest = { showReelMenu = false }
+                                                                ) {
+                                                                    DropdownMenuItem(
+                                                                        text = { Text("Edit Reel") },
+                                                                        onClick = {
+                                                                            showReelMenu = false
+                                                                            onEditReel(reel)
+                                                                        }
+                                                                    )
+                                                                    DropdownMenuItem(
+                                                                        text = { Text("Delete Reel", color = Color(0xFFDC2626)) },
+                                                                        onClick = {
+                                                                            showReelMenu = false
+                                                                            showDeleteConfirm = true
+                                                                        }
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+
+                                                        Column(
                                                             modifier = Modifier
                                                                 .align(Alignment.BottomStart)
-                                                                .padding(6.dp),
-                                                            verticalAlignment = Alignment.CenterVertically
+                                                                .fillMaxWidth()
+                                                                .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000))))
+                                                                .padding(horizontal = 6.dp, vertical = 5.dp),
+                                                            verticalArrangement = Arrangement.spacedBy(1.dp)
                                                         ) {
-                                                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                                                Text(
+                                                                    text = formatCompactCount(reel.viewsCount),
+                                                                    color = Color.White,
+                                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+                                                                )
+                                                            }
+                                                            val metaText = buildString {
+                                                                if (!reel.hideLikeCount || isOwnProfile) append("♥${formatCompactCount(reel.likesCount)} ")
+                                                                append("💬${formatCompactCount(reel.commentsCount)}")
+                                                                if (!reel.hideShareCount || isOwnProfile) append(" ↗${formatCompactCount(reel.sharesCount)}")
+                                                            }
                                                             Text(
-                                                                text = formatCompactCount(reel.likesCount),
-                                                                color = Color.White,
-                                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+                                                                text = metaText.trim(),
+                                                                color = Color.White.copy(alpha = 0.85f),
+                                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
                                                             )
                                                         }
+                                                    }
+
+                                                    if (showDeleteConfirm) {
+                                                        AlertDialog(
+                                                            onDismissRequest = { showDeleteConfirm = false },
+                                                            title = { Text("Delete Reel?") },
+                                                            text = { Text("यह Reel हमेशा के लिए हटा दी जाएगी।") },
+                                                            confirmButton = {
+                                                                Button(
+                                                                    onClick = {
+                                                                        showDeleteConfirm = false
+                                                                        onDeleteReel(reel.id)
+                                                                    },
+                                                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626))
+                                                                ) { Text("Delete") }
+                                                            },
+                                                            dismissButton = {
+                                                                TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") }
+                                                            }
+                                                        )
                                                     }
                                                 }
                                                 repeat(3 - rowItems.size) { Spacer(Modifier.weight(1f)) }

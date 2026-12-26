@@ -46,6 +46,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -80,6 +81,7 @@ import com.example.core.i18n.stringsFor
 import com.example.data.auth.AccountStore
 import com.example.data.auth.authStateFlow
 import com.example.data.auth.performSignOut
+import com.example.data.model.Reel
 import com.example.data.model.UiState
 import com.example.data.preferences.UserPreferences
 import com.example.data.repository.ContentRepository
@@ -96,6 +98,7 @@ import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CreateContentSheet
 import com.example.ui.screens.CreateMenuPopup
 import com.example.ui.screens.EarnDashboardScreen
+import com.example.ui.screens.EditReelDialog
 import com.example.ui.screens.ExploreScreen
 import com.example.ui.screens.HomeFeedScreen
 import com.example.ui.screens.LiveStreamSetupDialog
@@ -104,6 +107,7 @@ import com.example.ui.screens.MessagesScreen
 import com.example.ui.screens.NotificationsScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.ProfileSetupScreen
+import com.example.ui.screens.ReelEditorFlow
 import com.example.ui.screens.ReelsScreen
 import com.example.ui.screens.formatIndianNumber
 import com.example.ui.theme.AppThemeMode
@@ -248,6 +252,11 @@ private fun AuthenticatedAppShell(
     val hashtagsState by vm.hashtagsState.collectAsStateWithLifecycle()
     val followingIds by vm.followingIds.collectAsStateWithLifecycle()
     val blockedIds by vm.blockedIds.collectAsStateWithLifecycle()
+    val allHiddenBlockedIds by vm.allHiddenBlockedIds.collectAsStateWithLifecycle()
+    val searchQuery by vm.searchQuery.collectAsStateWithLifecycle()
+    val searchState by vm.searchState.collectAsStateWithLifecycle()
+    val searchHasMore by vm.searchHasMore.collectAsStateWithLifecycle()
+    val searchLoadingMore by vm.searchLoadingMore.collectAsStateWithLifecycle()
     val likedKeys by vm.likedKeys.collectAsStateWithLifecycle()
     val savedPostIds by vm.savedPostIds.collectAsStateWithLifecycle()
     val savedReelIds by vm.savedReelIds.collectAsStateWithLifecycle()
@@ -340,6 +349,9 @@ private fun AuthenticatedAppShell(
                 var reelsFullScreen by remember { mutableStateOf(false) }
                 var showComposer by remember { mutableStateOf(false) }
                 var composerTab by remember { mutableIntStateOf(0) }
+                var showReelEditor by remember { mutableStateOf(false) }
+                var selectedReelId by remember { mutableStateOf<String?>(null) }
+                var editingReel by remember { mutableStateOf<Reel?>(null) }
                 var commentTarget by remember { mutableStateOf<CommentTarget?>(null) }
                 var reportTarget by remember { mutableStateOf<ReportTarget?>(null) }
 
@@ -349,6 +361,9 @@ private fun AuthenticatedAppShell(
                     showNotifications = false
                     showAdmin = false
                     reelsFullScreen = false
+                    if (tab != MainTab.REELS) {
+                        selectedReelId = null
+                    }
                     if (tab != MainTab.MESSAGES) {
                         activeChatPeerId = null
                     }
@@ -523,11 +538,35 @@ private fun AuthenticatedAppShell(
                                         )
                                     }
                                     viewingPeerId != null -> {
-                                        val peer = profilesById[viewingPeerId]
-                                        if (peer != null) {
+                                        val peerId = viewingPeerId!!
+                                        val livePeer by remember(peerId) { vm.observeProfile(peerId) }
+                                            .collectAsStateWithLifecycle(initialValue = profilesById[peerId])
+                                        val peer = livePeer
+                                        val blockedByPeer = peerId in allHiddenBlockedIds && peerId !in blockedIds
+                                        if (blockedByPeer) {
+                                            Box(
+                                                modifier = Modifier.fillMaxSize().padding(24.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Column(
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                                ) {
+                                                    Text(
+                                                        "This profile is not available.",
+                                                        style = MaterialTheme.typography.titleMedium
+                                                    )
+                                                    TextButton(onClick = { viewingPeerId = null }) {
+                                                        Text("Go back")
+                                                    }
+                                                }
+                                            }
+                                        } else if (peer != null) {
                                             val peerPosts by remember(peer.userId) { vm.observeUserPosts(peer.userId) }
                                                 .collectAsStateWithLifecycle(initialValue = emptyList())
-                                            val peerReels = allReels.filter { it.authorId == peer.userId }
+                                            val peerReels by remember(peer.userId, myProfile.userId) {
+                                                vm.observeUserReels(peer.userId, includePrivate = peer.userId == myProfile.userId)
+                                            }.collectAsStateWithLifecycle(initialValue = emptyList())
                                             val peerTagged = allPosts.filter {
                                                 it.caption.contains("@${peer.username}", ignoreCase = true)
                                             }
@@ -548,7 +587,10 @@ private fun AuthenticatedAppShell(
                                                 currentLanguage = language,
                                                 showBackButton = true,
                                                 onBack = { viewingPeerId = null },
-                                                onOpenReels = { viewingPeerId = null; selectedTab = MainTab.REELS },
+                                                onOpenReels = { selectedReelId = null; viewingPeerId = null; selectedTab = MainTab.REELS },
+                                                onOpenReel = { rid -> selectedReelId = rid; viewingPeerId = null; selectedTab = MainTab.REELS },
+                                                onEditReel = { r -> editingReel = r },
+                                                onDeleteReel = vm::deleteReel,
                                                 onToggleFollow = { vm.toggleFollow(peer.userId) },
                                                 onToggleBlock = { vm.toggleBlock(peer.userId) },
                                                 onMessageClick = {
@@ -566,7 +608,12 @@ private fun AuthenticatedAppShell(
                                                 onDeleteAccountData = {}
                                             )
                                         } else {
-                                            viewingPeerId = null
+                                            Box(
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                CircularProgressIndicator()
+                                            }
                                         }
                                     }
                                     else -> when (selectedTab) {
@@ -575,7 +622,7 @@ private fun AuthenticatedAppShell(
                                             postsState = postsState,
                                             storiesState = storiesState,
                                             followingIds = followingIds,
-                                            blockedIds = blockedIds,
+                                            blockedIds = allHiddenBlockedIds,
                                             likedKeys = likedKeys,
                                             savedPostIds = savedPostIds,
                                             unreadNotifications = unreadCount,
@@ -601,31 +648,49 @@ private fun AuthenticatedAppShell(
                                             onRecordValidView = { post -> vm.recordValidView("post", post.id, post.authorId) },
                                             onlineUserIds = onlineUserIds
                                         )
-                                        MainTab.REELS -> ReelsScreen(
-                                            myUserId = myProfile.userId,
-                                            reelsState = reelsState,
-                                            followingIds = followingIds,
-                                            blockedIds = blockedIds,
-                                            likedKeys = likedKeys,
-                                            savedReelIds = savedReelIds,
-                                            isFullScreen = reelsFullScreen,
-                                            onToggleFullScreen = { reelsFullScreen = !reelsFullScreen },
-                                            onCreateReel = { composerTab = 1; showComposer = true },
-                                            onOpenProfile = { uid ->
-                                                if (uid == myProfile.userId) selectedTab = MainTab.PROFILE
-                                                else viewingPeerId = uid
-                                            },
-                                            onToggleFollow = vm::toggleFollow,
-                                            onToggleLike = { r -> vm.toggleLike("reel", r.id, r.authorId) },
-                                            onToggleSave = { r -> vm.toggleSaveReel(r.id) },
-                                            onOpenComments = { r ->
-                                                commentTarget = CommentTarget("reel", r.id, r.authorId)
-                                            },
-                                            onShare = { r -> vm.shareItem("reel", r.id) },
-                                            onReport = { r -> reportTarget = ReportTarget("reel", r.id, "reel by @${r.authorUsername}") },
-                                            onDelete = vm::deleteReel,
-                                            onRecordValidView = { r -> vm.recordValidView("reel", r.id, r.authorId) }
-                                        )
+                                        MainTab.REELS -> {
+                                            val myPrivateReels by remember(myProfile.userId) {
+                                                vm.observeUserReels(myProfile.userId, includePrivate = true)
+                                            }.collectAsStateWithLifecycle(initialValue = emptyList())
+                                            val mergedReelsState = remember(reelsState, myPrivateReels) {
+                                                when (reelsState) {
+                                                    is UiState.Success -> {
+                                                        val byId = LinkedHashMap<String, Reel>()
+                                                        myPrivateReels.forEach { byId[it.id] = it }
+                                                        (reelsState as UiState.Success).data.forEach { byId.putIfAbsent(it.id, it) }
+                                                        UiState.Success(byId.values.toList())
+                                                    }
+                                                    else -> reelsState
+                                                }
+                                            }
+                                            ReelsScreen(
+                                                myUserId = myProfile.userId,
+                                                reelsState = mergedReelsState,
+                                                followingIds = followingIds,
+                                                blockedIds = allHiddenBlockedIds,
+                                                likedKeys = likedKeys,
+                                                savedReelIds = savedReelIds,
+                                                initialReelId = selectedReelId,
+                                                isFullScreen = reelsFullScreen,
+                                                onToggleFullScreen = { reelsFullScreen = !reelsFullScreen },
+                                                onCreateReel = { showReelEditor = true },
+                                                onOpenProfile = { uid ->
+                                                    if (uid == myProfile.userId) selectedTab = MainTab.PROFILE
+                                                    else viewingPeerId = uid
+                                                },
+                                                onToggleFollow = vm::toggleFollow,
+                                                onToggleLike = { r -> vm.toggleLike("reel", r.id, r.authorId) },
+                                                onToggleSave = { r -> vm.toggleSaveReel(r.id) },
+                                                onOpenComments = { r ->
+                                                    commentTarget = CommentTarget("reel", r.id, r.authorId)
+                                                },
+                                                onShare = { r -> vm.shareItem("reel", r.id) },
+                                                onReport = { r -> reportTarget = ReportTarget("reel", r.id, "reel by @${r.authorUsername}") },
+                                                onEditReel = { r -> editingReel = r },
+                                                onDelete = vm::deleteReel,
+                                                onRecordValidView = { r -> vm.recordValidView("reel", r.id, r.authorId) }
+                                            )
+                                        }
                                         MainTab.MESSAGES -> MessagesScreen(
                                             myUserId = myProfile.userId,
                                             conversationsState = conversationsState,
@@ -648,7 +713,14 @@ private fun AuthenticatedAppShell(
                                             postsState = postsState,
                                             hashtagsState = hashtagsState,
                                             followingIds = followingIds,
-                                            blockedIds = blockedIds,
+                                            blockedIds = allHiddenBlockedIds,
+                                            searchQuery = searchQuery,
+                                            searchState = searchState,
+                                            searchHasMore = searchHasMore,
+                                            searchLoadingMore = searchLoadingMore,
+                                            onSearchQueryChange = vm::searchPeople,
+                                            onLoadMoreSearch = vm::loadMoreSearchResults,
+                                            onClearSearch = vm::clearSearch,
                                             onToggleFollow = vm::toggleFollow,
                                             onOpenProfile = { uid ->
                                                 if (uid == myProfile.userId) selectedTab = MainTab.PROFILE
@@ -658,7 +730,9 @@ private fun AuthenticatedAppShell(
                                         MainTab.EARN -> {
                                             val myPosts by remember(myProfile.userId) { vm.observeUserPosts(myProfile.userId) }
                                                 .collectAsStateWithLifecycle(initialValue = emptyList())
-                                            val myReels = allReels.filter { it.authorId == myProfile.userId }
+                                            val myReels by remember(myProfile.userId) {
+                                                vm.observeUserReels(myProfile.userId, includePrivate = true)
+                                            }.collectAsStateWithLifecycle(initialValue = emptyList())
                                             EarnDashboardScreen(
                                                 myProfile = myProfile,
                                                 validViews90d = validViews90d,
@@ -694,7 +768,9 @@ private fun AuthenticatedAppShell(
                                         MainTab.PROFILE -> {
                                             val myPosts by remember(myProfile.userId) { vm.observeUserPosts(myProfile.userId) }
                                                 .collectAsStateWithLifecycle(initialValue = emptyList())
-                                            val myReels = allReels.filter { it.authorId == myProfile.userId }
+                                            val myReels by remember(myProfile.userId) {
+                                                vm.observeUserReels(myProfile.userId, includePrivate = true)
+                                            }.collectAsStateWithLifecycle(initialValue = emptyList())
                                             val saved = allPosts.filter { it.id in savedPostIds }
                                             val myTagged = allPosts.filter {
                                                 it.caption.contains("@${myProfile.username}", ignoreCase = true)
@@ -717,7 +793,10 @@ private fun AuthenticatedAppShell(
                                                 currentLanguage = language,
                                                 onOpenCreatePost = { showCreateMenu = true },
                                                 onOpenCreateStory = { composerTab = 2; showComposer = true },
-                                                onOpenReels = { selectedTab = MainTab.REELS },
+                                                onOpenReels = { selectedReelId = null; selectedTab = MainTab.REELS },
+                                                onOpenReel = { rid -> selectedReelId = rid; selectedTab = MainTab.REELS },
+                                                onEditReel = { r -> editingReel = r },
+                                                onDeleteReel = vm::deleteReel,
                                                 onToggleFollow = {},
                                                 onToggleBlock = {},
                                                 onMessageClick = {},
@@ -746,7 +825,7 @@ private fun AuthenticatedAppShell(
                 if (showCreateMenu) {
                     CreateMenuPopup(
                         onDismiss = { showCreateMenu = false },
-                        onSelectReel = { composerTab = 1; showComposer = true },
+                        onSelectReel = { showReelEditor = true },
                         onSelectPost = { composerTab = 0; showComposer = true },
                         onSelectStory = { composerTab = 2; showComposer = true },
                         onSelectLive = { showLiveSetup = true }
@@ -755,6 +834,37 @@ private fun AuthenticatedAppShell(
 
                 if (showLiveSetup) {
                     LiveStreamSetupDialog(onDismiss = { showLiveSetup = false })
+                }
+
+                if (showReelEditor) {
+                    ReelEditorFlow(
+                        ownerKey = myProfile.userId,
+                        isLocalMode = false,
+                        onDismiss = { showReelEditor = false },
+                        onPublishedCloud = { caption, videoUrl, thumbUrl, tags, visibility, extras, shareStory ->
+                            vm.publishReelFull(caption, videoUrl, thumbUrl, tags, visibility, extras, shareStory)
+                        }
+                    )
+                }
+
+                editingReel?.let { target ->
+                    EditReelDialog(
+                        reel = target,
+                        onDismiss = { editingReel = null },
+                        onSave = { caption, tags, visibility, location, hideLikes, hideShares, allowDownloads, allowTemplate ->
+                            vm.updateReel(
+                                reelId = target.id,
+                                caption = caption,
+                                hashtags = tags,
+                                visibility = visibility,
+                                location = location,
+                                hideLikeCount = hideLikes,
+                                hideShareCount = hideShares,
+                                allowDownloads = allowDownloads,
+                                allowTemplate = allowTemplate
+                            )
+                        }
+                    )
                 }
 
                 if (showComposer) {

@@ -41,23 +41,34 @@ import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.ShoppingBag
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -77,6 +88,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -100,6 +112,7 @@ fun ReelsScreen(
     blockedIds: Set<String>,
     likedKeys: Set<String>,
     savedReelIds: Set<String>,
+    initialReelId: String? = null,
     isFullScreen: Boolean = false,
     onToggleFullScreen: () -> Unit = {},
     onCreateReel: () -> Unit,
@@ -110,6 +123,7 @@ fun ReelsScreen(
     onOpenComments: (Reel) -> Unit,
     onShare: (Reel) -> Unit,
     onReport: (Reel) -> Unit,
+    onEditReel: (Reel) -> Unit = {},
     onDelete: (String) -> Unit,
     onRecordValidView: (Reel) -> Unit = {}
 ) {
@@ -195,6 +209,12 @@ fun ReelsScreen(
                     }
                 } else {
                     val pagerState = rememberPagerState(pageCount = { displayedReels.size })
+                    LaunchedEffect(initialReelId, displayedReels) {
+                        if (!initialReelId.isNullOrBlank()) {
+                            val idx = displayedReels.indexOfFirst { it.id == initialReelId }
+                            if (idx >= 0) pagerState.scrollToPage(idx)
+                        }
+                    }
                     VerticalPager(
                         state = pagerState,
                         beyondViewportPageCount = 1,
@@ -226,12 +246,10 @@ fun ReelsScreen(
                             onOpenComments = { onOpenComments(reel) },
                             onShare = {
                                 onShare(reel)
-                                val intent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, "${reel.caption}\n${reel.videoUrl}")
-                                }
-                                runCatching { context.startActivity(Intent.createChooser(intent, strings.share)) }
+                                shareReelExternal(context, null, reel.caption, reel.videoUrl)
                             },
+                            onDownload = { downloadReelVideo(context, reel) },
+                            onEdit = { onEditReel(reel) },
                             onSecondaryAction = {
                                 if (isMine) onDelete(reel.id) else onReport(reel)
                             },
@@ -370,6 +388,8 @@ private fun ReelPageItem(
     onToggleSave: () -> Unit,
     onOpenComments: () -> Unit,
     onShare: () -> Unit,
+    onDownload: () -> Unit,
+    onEdit: () -> Unit,
     onSecondaryAction: () -> Unit,
     onRecordValidView: () -> Unit = {}
 ) {
@@ -523,6 +543,25 @@ private fun ReelPageItem(
             }
         }
 
+        // On-video edited Text Overlay
+        if (reel.overlayText.isNotBlank()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color.Black.copy(alpha = 0.58f),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 74.dp, start = 24.dp, end = 24.dp)
+            ) {
+                Text(
+                    text = reel.overlayText,
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+        }
+
         // Double-tap heart burst
         AnimatedVisibility(
             visible = showDoubleTapHeart,
@@ -545,8 +584,8 @@ private fun ReelPageItem(
                 .background(
                     Brush.verticalGradient(
                         0f to Color.Transparent,
-                        0.58f to Color.Transparent,
-                        1f to Color(0xD9000000)
+                        0.52f to Color.Transparent,
+                        1f to Color(0xE0000000)
                     )
                 )
         )
@@ -603,7 +642,7 @@ private fun ReelPageItem(
                                 )
                                 Spacer(Modifier.width(3.dp))
                                 Text(
-                                    text = "Original audio · ${reel.authorDisplayName}",
+                                    text = if (reel.audioTitle.isNotBlank()) reel.audioTitle else "Original audio · ${reel.authorDisplayName}",
                                     color = Color.White.copy(alpha = 0.88f),
                                     style = MaterialTheme.typography.labelSmall,
                                     maxLines = 1,
@@ -636,6 +675,102 @@ private fun ReelPageItem(
                     }
                 }
 
+                // Metadata badges row: Views, Location, AI Label, Trial, Ad Label
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Visibility, contentDescription = null, tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(13.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text(formatCompactCount(reel.viewsCount), color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelSmall)
+                    }
+                    if (reel.location.isNotBlank()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.LocationOn, contentDescription = null, tint = Color(0xFFFCAF45), modifier = Modifier.size(13.dp))
+                            Text(reel.location, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
+                    }
+                    if (reel.isAiGenerated) {
+                        Surface(shape = RoundedCornerShape(6.dp), color = Color(0x993B82F6)) {
+                            Row(modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = Color.White, modifier = Modifier.size(10.dp))
+                                Spacer(Modifier.width(3.dp))
+                                Text("AI Info", color = Color.White, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp))
+                            }
+                        }
+                    }
+                    if (reel.isTrialReel) {
+                        Surface(shape = RoundedCornerShape(6.dp), color = StoryPurple.copy(alpha = 0.85f)) {
+                            Text("Trial", color = Color.White, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                        }
+                    }
+                }
+
+                if (reel.stickerText.isNotBlank()) {
+                    Surface(shape = RoundedCornerShape(50), color = StoryPink.copy(alpha = 0.88f)) {
+                        Text(reel.stickerText, color = Color.White, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp))
+                    }
+                }
+
+                if (reel.overlayCaption.isNotBlank()) {
+                    Text(
+                        text = reel.overlayCaption,
+                        color = Color(0xFFFDE047),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                if (reel.pollQuestion.isNotBlank()) {
+                    var votedIdx by remember(reel.id) { mutableIntStateOf(-1) }
+                    Surface(shape = RoundedCornerShape(10.dp), color = Color.Black.copy(alpha = 0.62f)) {
+                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Poll: ${reel.pollQuestion}", color = Color.White, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                reel.pollOptions.take(2).forEachIndexed { idx, opt ->
+                                    Surface(
+                                        onClick = { votedIdx = idx },
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = if (votedIdx == idx) StoryPink else Color.White.copy(alpha = 0.2f)
+                                    ) {
+                                        Text(opt, color = Color.White, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (reel.productTitle.isNotBlank()) {
+                    val context = LocalContext.current
+                    Surface(
+                        onClick = {
+                            if (reel.productLink.startsWith("https://")) {
+                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(reel.productLink))) }
+                            }
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color(0xCC111827)
+                    ) {
+                        Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.ShoppingBag, contentDescription = null, tint = Color(0xFFFCAF45), modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = buildString {
+                                    append(reel.productTitle)
+                                    if (reel.productPriceInr > 0L) append(" · ₹${reel.productPriceInr}")
+                                },
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
                 if (reel.caption.isNotBlank()) {
                     Text(
                         text = reel.caption,
@@ -657,7 +792,7 @@ private fun ReelPageItem(
                 }
             }
 
-            // Right Action Rail (Like, Comment, Share, Save, Delete/Report)
+            // Right Action Rail (Like, Comment, Share, Save, Download, Edit/Delete/Report)
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -665,7 +800,7 @@ private fun ReelPageItem(
                 ReelRailButton(
                     icon = if (isLiked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
                     tint = if (isLiked) Color(0xFFFF2D55) else Color.White,
-                    label = formatCompactCount(reel.likesCount),
+                    label = if (reel.hideLikeCount && !isMine) "" else formatCompactCount(reel.likesCount),
                     contentDescription = strings.like,
                     scale = heartScale,
                     onClick = onToggleLike
@@ -680,7 +815,7 @@ private fun ReelPageItem(
                 ReelRailButton(
                     icon = Icons.AutoMirrored.Outlined.Send,
                     tint = Color.White,
-                    label = formatCompactCount(reel.sharesCount),
+                    label = if (reel.hideShareCount && !isMine) "" else formatCompactCount(reel.sharesCount),
                     contentDescription = strings.share,
                     onClick = onShare
                 )
@@ -691,23 +826,25 @@ private fun ReelPageItem(
                     contentDescription = if (isSaved) strings.saved else strings.save,
                     onClick = onToggleSave
                 )
-                ReelRailButton(
-                    icon = if (pausedByUser) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                    tint = Color.White,
-                    label = "",
-                    contentDescription = if (pausedByUser) "Play" else "Pause",
-                    onClick = {
-                        pausedByUser = !pausedByUser
-                        showPlayIndicator = true
+                if (reel.allowDownloads || isMine) {
+                    ReelRailButton(
+                        icon = Icons.Rounded.Download,
+                        tint = Color.White,
+                        label = "",
+                        contentDescription = "Download Reel",
+                        onClick = onDownload
+                    )
+                }
+                if (isMine) {
+                    IconButton(onClick = onEdit) {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = "Edit Reel",
+                            tint = Color.White,
+                            modifier = Modifier.size(21.dp)
+                        )
                     }
-                )
-                ReelRailButton(
-                    icon = if (isFullScreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
-                    tint = Color.White,
-                    label = "",
-                    contentDescription = if (isFullScreen) "Exit full screen" else "Full screen",
-                    onClick = onToggleFullScreen
-                )
+                }
                 IconButton(onClick = onSecondaryAction) {
                     Icon(
                         imageVector = if (isMine) Icons.Rounded.DeleteOutline else Icons.Rounded.Flag,
@@ -749,4 +886,113 @@ private fun ReelRailButton(
             )
         }
     }
+}
+
+@Composable
+fun EditReelDialog(
+    reel: Reel,
+    onDismiss: () -> Unit,
+    onSave: (
+        caption: String,
+        hashtags: String,
+        visibility: String,
+        location: String,
+        hideLikeCount: Boolean,
+        hideShareCount: Boolean,
+        allowDownloads: Boolean,
+        allowTemplate: Boolean
+    ) -> Unit
+) {
+    var caption by remember(reel.id) { mutableStateOf(reel.caption) }
+    var hashtags by remember(reel.id) { mutableStateOf(reel.hashtags.joinToString(" ") { "#$it" }) }
+    var location by remember(reel.id) { mutableStateOf(reel.location) }
+    var visibility by remember(reel.id) { mutableStateOf(reel.visibility) }
+    var hideLikes by remember(reel.id) { mutableStateOf(reel.hideLikeCount) }
+    var hideShares by remember(reel.id) { mutableStateOf(reel.hideShareCount) }
+    var allowDownloads by remember(reel.id) { mutableStateOf(reel.allowDownloads) }
+    var allowTemplate by remember(reel.id) { mutableStateOf(reel.allowTemplate) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit Reel") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = caption,
+                    onValueChange = { caption = it.take(600) },
+                    label = { Text("Caption") },
+                    maxLines = 3
+                )
+                OutlinedTextField(
+                    value = hashtags,
+                    onValueChange = { hashtags = it.take(200) },
+                    label = { Text("Hashtags") },
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = location,
+                    onValueChange = { location = it.take(100) },
+                    label = { Text("Location") },
+                    singleLine = true
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = visibility == "public",
+                        onClick = { visibility = "public" },
+                        label = { Text("Everyone") }
+                    )
+                    FilterChip(
+                        selected = visibility == "followers",
+                        onClick = { visibility = "followers" },
+                        label = { Text("Followers") }
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Hide Like Count", style = MaterialTheme.typography.bodySmall)
+                    Switch(checked = hideLikes, onCheckedChange = { hideLikes = it })
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Hide Share Count", style = MaterialTheme.typography.bodySmall)
+                    Switch(checked = hideShares, onCheckedChange = { hideShares = it })
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Allow Downloads", style = MaterialTheme.typography.bodySmall)
+                    Switch(checked = allowDownloads, onCheckedChange = { allowDownloads = it })
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Allow Template Use", style = MaterialTheme.typography.bodySmall)
+                    Switch(checked = allowTemplate, onCheckedChange = { allowTemplate = it })
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(caption, hashtags, visibility, location, hideLikes, hideShares, allowDownloads, allowTemplate)
+                    onDismiss()
+                }
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }

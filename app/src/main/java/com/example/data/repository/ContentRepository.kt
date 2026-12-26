@@ -70,13 +70,41 @@ class ContentRepository(
         )
     }
 
-    fun observePublicReels(limitCount: Long = 30L): Flow<List<Reel>> = flow {
+    fun observePublicReels(limitCount: Long = 100L): Flow<List<Reel>> = flow {
         val uid = requireUserId()
         emitAll(
             db.collection("reels")
                 .whereEqualTo("visibility", "public")
                 .limit(limitCount)
                 .snapshots()
+                .map { snap ->
+                    snap.toObjects(Reel::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .filter { !it.removed }
+                        .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error -> logFlowError(error, uid, OperationType.LIST, "reels"); throw error }
+        )
+    }
+
+    /**
+     * Fetches reels belonging to [authorId].
+     * When [includePrivate] is true (own profile), returns ALL non-removed reels including
+     * followers-only, trial, and scheduled reels so uploaded videos never disappear.
+     */
+    fun observeUserReels(authorId: String, includePrivate: Boolean = false): Flow<List<Reel>> = flow {
+        val uid = requireUserId()
+        val query = if (includePrivate && authorId == uid) {
+            db.collection("reels")
+                .whereEqualTo("authorId", authorId)
+                .limit(100)
+        } else {
+            db.collection("reels")
+                .whereEqualTo("authorId", authorId)
+                .whereEqualTo("visibility", "public")
+                .limit(100)
+        }
+        emitAll(
+            query.snapshots()
                 .map { snap ->
                     snap.toObjects(Reel::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .filter { !it.removed }
@@ -258,7 +286,24 @@ class ContentRepository(
         videoUrlRaw: String,
         thumbnailUrlRaw: String,
         hashtagsRaw: String
-    ): Result<Unit> {
+    ): Result<Unit> = createReelFull(
+        author = author,
+        captionRaw = captionRaw,
+        videoUrlRaw = videoUrlRaw,
+        thumbnailUrlRaw = thumbnailUrlRaw,
+        hashtagsRaw = hashtagsRaw,
+        extras = emptyMap()
+    ).map { Unit }
+
+    suspend fun createReelFull(
+        author: UserProfile,
+        captionRaw: String,
+        videoUrlRaw: String,
+        thumbnailUrlRaw: String,
+        hashtagsRaw: String,
+        visibilityRaw: String = "public",
+        extras: Map<String, Any> = emptyMap()
+    ): Result<String> {
         var path = "reels"
         return try {
             val uid = requireUserId()
@@ -267,25 +312,84 @@ class ContentRepository(
             val caption = captionRaw.trim().take(600)
             val thumbnailUrl = sanitizeHttpsUrl(thumbnailUrlRaw)
             val tags = sanitizeHashtags("$hashtagsRaw $caption")
+            val visibility = if (visibilityRaw == "followers") "followers" else "public"
 
             val ref = db.collection("reels").document()
             path = ref.path
-            ref.set(
+            val payload = mutableMapOf<String, Any>(
+                "authorId" to uid,
+                "authorUsername" to author.username.ifBlank { "creator" },
+                "authorDisplayName" to author.displayName.ifBlank { "Creator" },
+                "authorAvatarUrl" to sanitizeHttpsUrl(author.avatarUrl),
+                "caption" to caption,
+                "videoUrl" to videoUrl,
+                "thumbnailUrl" to thumbnailUrl,
+                "hashtags" to tags,
+                "visibility" to visibility,
+                "likesCount" to 0L,
+                "commentsCount" to 0L,
+                "sharesCount" to 0L,
+                "viewsCount" to 0L,
+                "removed" to false,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            // Merge validated optional metadata fields (never overriding core identity/counters)
+            val allowedExtras = setOf(
+                "audioTitle", "audioArtist", "audioUrl", "audioVolume",
+                "trimStartMs", "trimEndMs", "overlayText", "overlayCaption",
+                "stickerText", "voiceoverUrl", "pollQuestion", "pollOptions",
+                "promptText", "taggedPeople", "location", "linkUrl",
+                "isAiGenerated", "isTrialReel", "hideLikeCount", "hideShareCount",
+                "allowDownloads", "allowTemplate", "allowGifts",
+                "productTitle", "productPriceInr", "productLink",
+                "adLabel", "reminderText", "scheduledAtMs", "highQuality",
+                "voiceTranslation", "shareToStory"
+            )
+            extras.forEach { (k, v) ->
+                if (k in allowedExtras) payload[k] = v
+            }
+            ref.set(payload).await()
+
+            // Index hashtags non-blockingly so search/trending stays fresh
+            tags.take(5).forEach { tag -> incrementHashtagSafe(tag) }
+            Result.success(ref.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateReel(
+        reelId: String,
+        captionRaw: String,
+        hashtagsRaw: String,
+        visibilityRaw: String,
+        locationRaw: String = "",
+        hideLikeCount: Boolean = false,
+        hideShareCount: Boolean = false,
+        allowDownloads: Boolean = true,
+        allowTemplate: Boolean = true
+    ): Result<Unit> {
+        val path = "reels/$reelId"
+        return try {
+            requireUserId()
+            require(reelId.isNotBlank()) { "Reel ID missing." }
+            val caption = captionRaw.trim().take(600)
+            val tags = sanitizeHashtags("$hashtagsRaw $caption")
+            val visibility = if (visibilityRaw == "followers") "followers" else "public"
+            db.collection("reels").document(reelId).update(
                 mapOf(
-                    "authorId" to uid,
-                    "authorUsername" to author.username.ifBlank { "creator" },
-                    "authorDisplayName" to author.displayName.ifBlank { "Creator" },
-                    "authorAvatarUrl" to sanitizeHttpsUrl(author.avatarUrl),
                     "caption" to caption,
-                    "videoUrl" to videoUrl,
-                    "thumbnailUrl" to thumbnailUrl,
                     "hashtags" to tags,
-                    "visibility" to "public",
-                    "likesCount" to 0L,
-                    "commentsCount" to 0L,
-                    "sharesCount" to 0L,
-                    "removed" to false,
-                    "createdAt" to FieldValue.serverTimestamp(),
+                    "visibility" to visibility,
+                    "location" to locationRaw.trim().take(100),
+                    "hideLikeCount" to hideLikeCount,
+                    "hideShareCount" to hideShareCount,
+                    "allowDownloads" to allowDownloads,
+                    "allowTemplate" to allowTemplate,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -293,7 +397,7 @@ class ContentRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, path)
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }

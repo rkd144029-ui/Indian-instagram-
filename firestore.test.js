@@ -4,6 +4,7 @@ const {
   assertSucceeds,
 } = require("@firebase/rules-unit-testing");
 const { test, before, after, beforeEach } = require("node:test");
+const assert = require("node:assert/strict");
 const fs = require("node:fs");
 
 let testEnv;
@@ -523,4 +524,219 @@ test("Earn Dashboard: anti-fake contentViews, monetization approval gate, and lo
   await assertSucceeds(bobDb.collection("products").where("active", "==", true).get());
 });
 
+test("Reels full metadata, own vs peer queries, updateReel, and peer viewsCount increment", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // Alice creates a rich followers-only Trial Reel with all optional fields
+  await assertSucceeds(
+    aliceDb.collection("reels").doc("r_full").set({
+      authorId: ALICE,
+      authorUsername: "alice_india",
+      authorDisplayName: "Alice",
+      authorAvatarUrl: "",
+      caption: "Holi colors in Jaipur #holi #jaipur",
+      videoUrl: "https://firebasestorage.googleapis.com/v0/b/test/o/r_full.mp4?alt=media",
+      thumbnailUrl: "https://firebasestorage.googleapis.com/v0/b/test/o/r_full.jpg?alt=media",
+      hashtags: ["holi", "jaipur"],
+      visibility: "followers",
+      likesCount: 0,
+      commentsCount: 0,
+      sharesCount: 0,
+      viewsCount: 0,
+      audioTitle: "Desi Lo-Fi Vibes",
+      audioArtist: "Trending Beat",
+      audioVolume: 85,
+      trimStartMs: 1000,
+      trimEndMs: 15000,
+      overlayText: "Happy Holi!",
+      overlayCaption: "Shot in Jaipur",
+      stickerText: "🇮🇳 Made in India",
+      pollQuestion: "Best color?",
+      pollOptions: ["Pink", "Blue"],
+      promptText: "Show your Holi pic",
+      taggedPeople: ["rohit"],
+      location: "Jaipur, India",
+      linkUrl: "https://example.com/holi",
+      isAiGenerated: false,
+      isTrialReel: true,
+      hideLikeCount: true,
+      hideShareCount: false,
+      allowDownloads: true,
+      allowTemplate: false,
+      allowGifts: true,
+      productTitle: "Organic Gulal",
+      productPriceInr: 299,
+      productLink: "https://example.com/gulal",
+      adLabel: "Paid Partnership",
+      reminderText: "Live Q&A tonight",
+      scheduledAtMs: 0,
+      highQuality: true,
+      voiceTranslation: "hi",
+      shareToStory: true,
+      removed: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Own profile query (includes private/followers/trial) succeeds for Alice, denied for Bob
+  await assertSucceeds(aliceDb.collection("reels").where("authorId", "==", ALICE).get());
+  await assertFails(bobDb.collection("reels").where("authorId", "==", ALICE).get());
+  // Peer query with visibility == "public" succeeds for Bob
+  await assertSucceeds(bobDb.collection("reels").where("authorId", "==", ALICE).where("visibility", "==", "public").get());
+
+  // Alice can update allowed metadata fields (Edit Reel)
+  await assertSucceeds(
+    aliceDb.collection("reels").doc("r_full").update({
+      caption: "Updated Jaipur Holi Reel",
+      hashtags: ["holi", "india"],
+      visibility: "public",
+      location: "Hawa Mahal",
+      hideLikeCount: false,
+      hideShareCount: false,
+      allowDownloads: false,
+      allowTemplate: true,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Bob CANNOT edit Alice's caption or delete her Reel
+  await assertFails(
+    bobDb.collection("reels").doc("r_full").update({
+      caption: "Hacked",
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+  await assertFails(bobDb.collection("reels").doc("r_full").delete());
+
+  // Bob CAN increment viewsCount by +1 (anti-inflation blocks +5)
+  await assertSucceeds(
+    bobDb.collection("reels").doc("r_full").update({
+      viewsCount: 1,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+  await assertFails(
+    bobDb.collection("reels").doc("r_full").update({
+      viewsCount: 6,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Reject unsafe non-HTTPS product link or out-of-range audioVolume
+  await assertFails(
+    aliceDb.collection("reels").doc("r_bad").set({
+      authorId: ALICE,
+      authorUsername: "alice_india",
+      authorDisplayName: "Alice",
+      authorAvatarUrl: "",
+      caption: "Bad reel",
+      videoUrl: "https://example.com/a.mp4",
+      thumbnailUrl: "",
+      hashtags: [],
+      visibility: "public",
+      likesCount: 0,
+      commentsCount: 0,
+      sharesCount: 0,
+      viewsCount: 0,
+      audioVolume: 150,
+      removed: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
+test("Global Account Search: cross-device exact/partial/displayName queries, two-way blocks, and verified gate", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // Bob creates account "701abhaychauhan" with search index fields (cannot self-verify or add PII)
+  await assertSucceeds(
+    bobDb.collection("usernames").doc("701abhaychauhan").set({
+      userId: BOB,
+      createdAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("profiles").doc(BOB).set({
+      userId: BOB,
+      username: "701abhaychauhan",
+      displayName: "Abhay Chauhan",
+      displayNameLower: "abhay chauhan",
+      searchTokens: ["701abhaychauhan", "701", "abhay", "chauhan", "abhaychauhan", "ab", "abh", "abha"],
+      bio: "Creator",
+      avatarUrl: "",
+      coverUrl: "",
+      privateAccount: false,
+      messagePrivacy: "everyone",
+      followersCount: 0,
+      followingCount: 0,
+      postsCount: 0,
+      verified: false,
+      suspended: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Bob CANNOT self-verify his badge
+  await assertFails(
+    bobDb.collection("profiles").doc(BOB).update({
+      verified: true,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Alice (different device/UID) finds Bob via exact /usernames lookup
+  const exactClaim = await assertSucceeds(aliceDb.collection("usernames").doc("701abhaychauhan").get());
+  assert.equal(exactClaim.data().userId, BOB);
+
+  // Alice finds Bob via partial token "abhay" (even though username starts with digits "701")
+  const tokenSnap = await assertSucceeds(
+    aliceDb.collection("profiles")
+      .where("suspended", "==", false)
+      .where("searchTokens", "array-contains", "abhay")
+      .get()
+  );
+  assert.equal(tokenSnap.docs.length, 1);
+  assert.equal(tokenSnap.docs[0].data().username, "701abhaychauhan");
+
+  // Alice finds Bob via displayNameLower prefix scan
+  const displaySnap = await assertSucceeds(
+    aliceDb.collection("profiles")
+      .where("suspended", "==", false)
+      .orderBy("displayNameLower")
+      .startAt("abhay")
+      .endAt("abhay\uf8ff")
+      .get()
+  );
+  assert.equal(displaySnap.docs.length, 1);
+
+  // Two-way block privacy: Bob blocks Alice -> BOTH Bob (blocker) and Alice (blocked) can query their block link
+  await assertSucceeds(
+    bobDb.collection("blocks").doc(`${BOB}_${ALICE}`).set({
+      blockerId: BOB,
+      blockedId: ALICE,
+      createdAt: now,
+    })
+  );
+  const bobBlocks = await assertSucceeds(
+    bobDb.collection("blocks").where("blockerId", "==", BOB).get()
+  );
+  assert.equal(bobBlocks.docs.length, 1);
+
+  const aliceBlockedBy = await assertSucceeds(
+    aliceDb.collection("blocks").where("blockedId", "==", ALICE).get()
+  );
+  assert.equal(aliceBlockedBy.docs.length, 1);
+
+  // Unrelated third user CANNOT list Bob's or Alice's block records
+  const charlieDb = testEnv.authenticatedContext("uid_charlie").firestore();
+  await assertFails(charlieDb.collection("blocks").where("blockerId", "==", BOB).get());
+  await assertFails(charlieDb.collection("blocks").where("blockedId", "==", ALICE).get());
+});
 

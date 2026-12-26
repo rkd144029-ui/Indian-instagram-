@@ -64,7 +64,20 @@ class MonetizationRepository(
                 "valid" to true,
                 "createdAt" to FieldValue.serverTimestamp()
             )
-            ref.set(payload).await()
+            if (contentType == "reel") {
+                val batch = db.batch()
+                batch.set(ref, payload)
+                batch.update(
+                    db.collection("reels").document(contentId),
+                    mapOf(
+                        "viewsCount" to FieldValue.increment(1L),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                batch.commit().await()
+            } else {
+                ref.set(payload).await()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (_: FirebaseFirestoreException) {
