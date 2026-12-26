@@ -101,6 +101,11 @@ service cloud.firestore {
              (!('mediaUrl' in data) || isValidUrl(data.mediaUrl)) &&
              (!('mediaUrls' in data) || (data.mediaUrls is list && data.mediaUrls.size() <= 10)) &&
              (!('location' in data) || (data.location is string && data.location.size() <= 100)) &&
+             (!('taggedPeople' in data) || (data.taggedPeople is list && data.taggedPeople.size() <= 15)) &&
+             (!('musicTitle' in data) || (data.musicTitle is string && data.musicTitle.size() <= 80)) &&
+             (!('musicArtist' in data) || (data.musicArtist is string && data.musicArtist.size() <= 80)) &&
+             (!('musicAudioUrl' in data) || isValidUrl(data.musicAudioUrl)) &&
+             (!('archived' in data) || data.archived is bool) &&
              data.mediaType in ['image', 'video', 'text'] &&
              isStringListBounded(data.hashtags, 15) &&
              data.visibility in ['public', 'followers'] &&
@@ -142,10 +147,15 @@ service cloud.firestore {
              (!('mediaUrl' in data) || isValidUrl(data.mediaUrl)) &&
              data.mediaType in ['image', 'video', 'text'] &&
              (!('caption' in data) || (data.caption is string && data.caption.size() <= 240)) &&
+             (!('textColorHex' in data) || (data.textColorHex is string && data.textColorHex.size() <= 16)) &&
              (!('stickerText' in data) || (data.stickerText is string && data.stickerText.size() <= 60)) &&
+             (!('mention' in data) || (data.mention is string && data.mention.size() <= 40)) &&
+             (!('effect' in data) || (data.effect is string && data.effect.size() <= 24)) &&
+             (!('drawData' in data) || (data.drawData is string && data.drawData.size() <= 8000)) &&
              (!('musicTitle' in data) || (data.musicTitle is string && data.musicTitle.size() <= 80)) &&
              (!('musicArtist' in data) || (data.musicArtist is string && data.musicArtist.size() <= 80)) &&
              (!('musicAudioUrl' in data) || isValidUrl(data.musicAudioUrl)) &&
+             (!('archived' in data) || data.archived is bool) &&
              data.audience in ['public', 'followers'] &&
              data.reactionsCount is int && data.reactionsCount >= 0 &&
              data.expiresAtMs is int && data.expiresAtMs > 0 &&
@@ -386,7 +396,7 @@ service cloud.firestore {
     // ---- Posts ----
     match /posts/{postId} {
       allow get: if isSignedIn() && isValidId(postId) &&
-                    (existing().visibility == 'public' || existing().authorId == request.auth.uid || isAdmin());
+                    ((existing().visibility == 'public' && existing().get('archived', false) == false) || existing().authorId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() &&
                      (resource.data.visibility == 'public' || resource.data.authorId == request.auth.uid || isAdmin());
       allow create: if isSignedIn() && isValidId(postId) && isValidPost(incoming()) &&
@@ -396,14 +406,14 @@ service cloud.firestore {
                        incoming().commentsCount == 0 &&
                        incoming().sharesCount == 0 &&
                        incoming().keys().hasAll(['authorId', 'authorUsername', 'authorDisplayName', 'caption', 'mediaType', 'hashtags', 'visibility', 'likesCount', 'commentsCount', 'sharesCount', 'removed', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['authorId', 'authorUsername', 'authorDisplayName', 'authorAvatarUrl', 'caption', 'mediaUrl', 'mediaUrls', 'location', 'mediaType', 'hashtags', 'visibility', 'likesCount', 'commentsCount', 'sharesCount', 'removed', 'createdAt', 'updatedAt']);
+                       incoming().keys().hasOnly(['authorId', 'authorUsername', 'authorDisplayName', 'authorAvatarUrl', 'caption', 'mediaUrl', 'mediaUrls', 'location', 'mediaType', 'hashtags', 'taggedPeople', 'musicTitle', 'musicArtist', 'musicAudioUrl', 'visibility', 'likesCount', 'commentsCount', 'sharesCount', 'removed', 'archived', 'createdAt', 'updatedAt']);
       allow update: if isSignedIn() && isValidId(postId) && isValidPost(incoming()) && (
-        // Author editing caption/visibility
+        // Author editing caption/visibility/archive/music/tags
         (existing().authorId == request.auth.uid &&
          incoming().authorId == existing().authorId &&
          incoming().createdAt == existing().createdAt &&
          incoming().removed == existing().removed &&
-         incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'visibility', 'hashtags', 'updatedAt'])) ||
+         incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'visibility', 'hashtags', 'location', 'taggedPeople', 'musicTitle', 'musicArtist', 'musicAudioUrl', 'archived', 'updatedAt'])) ||
         // Signed-in engagement counter update
         (incoming().authorId == existing().authorId &&
          incoming().createdAt == existing().createdAt &&
@@ -478,22 +488,22 @@ service cloud.firestore {
                        (existing().authorId == request.auth.uid || isAdmin());
     }
 
-    // ---- Stories (24h Expiring) ----
+    // ---- Stories (24h Expiring + Owner Story Archive) ----
     match /stories/{storyId} {
       allow get: if isSignedIn() && isValidId(storyId) &&
-                    (existing().audience == 'public' || existing().authorId == request.auth.uid || isAdmin());
+                    ((existing().audience == 'public' && existing().expiresAtMs > request.time.toMillis() && existing().get('archived', false) == false) || existing().authorId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() &&
                      (resource.data.audience == 'public' || resource.data.authorId == request.auth.uid || isAdmin());
       allow create: if isSignedIn() && isValidId(storyId) && isValidStory(incoming()) &&
                        incoming().authorId == request.auth.uid &&
                        incoming().reactionsCount == 0 &&
                        incoming().keys().hasAll(['authorId', 'authorUsername', 'authorDisplayName', 'mediaType', 'audience', 'reactionsCount', 'expiresAtMs', 'createdAt']) &&
-                       incoming().keys().hasOnly(['authorId', 'authorUsername', 'authorDisplayName', 'authorAvatarUrl', 'mediaUrl', 'mediaType', 'caption', 'stickerText', 'musicTitle', 'musicArtist', 'musicAudioUrl', 'audience', 'reactionsCount', 'expiresAtMs', 'createdAt']);
+                       incoming().keys().hasOnly(['authorId', 'authorUsername', 'authorDisplayName', 'authorAvatarUrl', 'mediaUrl', 'mediaType', 'caption', 'textColorHex', 'stickerText', 'mention', 'effect', 'drawData', 'musicTitle', 'musicArtist', 'musicAudioUrl', 'audience', 'reactionsCount', 'expiresAtMs', 'archived', 'createdAt']);
       allow update: if isSignedIn() && isValidId(storyId) && isValidStory(incoming()) && (
         (existing().authorId == request.auth.uid &&
          incoming().authorId == existing().authorId &&
          incoming().createdAt == existing().createdAt &&
-         incoming().diff(existing()).affectedKeys().hasOnly(['audience', 'caption'])) ||
+         incoming().diff(existing()).affectedKeys().hasOnly(['audience', 'caption', 'archived'])) ||
         (incoming().authorId == existing().authorId &&
          incoming().createdAt == existing().createdAt &&
          incoming().diff(existing()).affectedKeys().hasOnly(['reactionsCount']) &&

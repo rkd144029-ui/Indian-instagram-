@@ -100,10 +100,14 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.core.i18n.LocalAppStrings
 import com.example.data.firestore.formatRelativeTime
+import com.example.data.local.SeenStoriesStore
 import com.example.data.model.Post
+import com.example.data.model.Reel
 import com.example.data.model.Story
 import com.example.data.model.UiState
 import com.example.data.model.UserProfile
+import com.example.ui.components.StoryCircleAvatar
+import com.example.ui.components.StoryRingState
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.formatCompactCount
 import com.example.ui.theme.EmeraldBright
@@ -119,6 +123,7 @@ import kotlinx.coroutines.delay
 fun HomeFeedScreen(
     myProfile: UserProfile,
     postsState: UiState<List<Post>>,
+    reelsState: UiState<List<Reel>> = UiState.Success(emptyList()),
     storiesState: UiState<List<Story>>,
     followingIds: Set<String>,
     blockedIds: Set<String>,
@@ -129,15 +134,18 @@ fun HomeFeedScreen(
     onOpenCreateStory: () -> Unit,
     onOpenCreatePost: () -> Unit,
     onOpenProfile: (String) -> Unit,
+    onOpenReel: (String) -> Unit = {},
     onOpenComments: (Post) -> Unit,
     onOpenReport: (type: String, id: String, label: String) -> Unit,
     onToggleLikePost: (Post) -> Unit,
     onToggleSavePost: (String) -> Unit,
     onToggleFollowUser: (String) -> Unit,
     onSharePost: (Post) -> Unit,
+    onArchivePost: (String) -> Unit = {},
     onDeletePost: (String) -> Unit,
     onBlockUser: (String) -> Unit,
     onReactStory: (Story) -> Unit,
+    onArchiveStory: (String) -> Unit = {},
     onDeleteStory: (String) -> Unit,
     onRecordValidView: (Post) -> Unit = {},
     onlineUserIds: Set<String> = emptySet()
@@ -150,11 +158,40 @@ fun HomeFeedScreen(
     val mutedColor = if (isDark) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFF6B7280)
     val hairline = if (isDark) MaterialTheme.colorScheme.outlineVariant else Color(0xFFEFEFEF)
 
+    val seenStore = remember(context) { SeenStoriesStore(context) }
+    var seenStoryIds by remember(myProfile.userId) { mutableStateOf(seenStore.loadSeenIds(myProfile.userId)) }
     var feedFilter by remember { mutableStateOf("global") }
-    var activeStory by remember { mutableStateOf<Story?>(null) }
+    var activeStoryStack by remember { mutableStateOf<List<Story>?>(null) }
 
-    val stories = ((storiesState as? UiState.Success)?.data ?: emptyList())
-        .filter { it.authorId !in blockedIds }
+    val now = System.currentTimeMillis()
+    val activeStories = ((storiesState as? UiState.Success)?.data ?: emptyList())
+        .filter { it.authorId !in blockedIds && it.expiresAtMs > now && !it.archived }
+
+    val myActiveStories = remember(activeStories, myProfile.userId) {
+        activeStories.filter { it.authorId == myProfile.userId }
+            .sortedBy { it.createdAt?.toDate()?.time ?: 0L }
+    }
+    val myRingState = remember(myActiveStories, seenStoryIds) {
+        when {
+            myActiveStories.isEmpty() -> StoryRingState.NONE
+            myActiveStories.any { it.id !in seenStoryIds } -> StoryRingState.UNSEEN
+            else -> StoryRingState.SEEN
+        }
+    }
+
+    // Group other users' active stories into 1 circular bubble per user; unseen users sorted first
+    val otherStoryGroups = remember(activeStories, myProfile.userId, seenStoryIds) {
+        activeStories
+            .filter { it.authorId != myProfile.userId }
+            .groupBy { it.authorId }
+            .values
+            .map { stack -> stack.sortedBy { it.createdAt?.toDate()?.time ?: 0L } }
+            .sortedBy { stack -> if (stack.any { it.id !in seenStoryIds }) 0 else 1 }
+    }
+
+    val visibleReels = ((reelsState as? UiState.Success)?.data ?: emptyList())
+        .filter { !it.removed && it.authorId !in blockedIds && (feedFilter == "global" || it.authorId in followingIds || it.authorId == myProfile.userId) }
+        .take(10)
 
     Column(
         modifier = Modifier
@@ -256,58 +293,72 @@ fun HomeFeedScreen(
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     modifier = Modifier
-                                        .width(74.dp)
-                                        .clickable(onClick = onOpenCreateStory)
+                                        .width(76.dp)
+                                        .clickable {
+                                            if (myActiveStories.isNotEmpty()) {
+                                                activeStoryStack = myActiveStories
+                                            } else {
+                                                onOpenCreateStory()
+                                            }
+                                        }
                                         .testTag("add_story_tile")
                                 ) {
                                     Box(contentAlignment = Alignment.BottomEnd) {
-                                        UserAvatar(
+                                        StoryCircleAvatar(
                                             imageUrl = myProfile.avatarUrl,
                                             displayName = myProfile.displayName,
                                             size = 64.dp,
-                                            showStoryRing = true
+                                            ringState = myRingState,
+                                            ringGapColor = pageBg,
+                                            seenRingColor = if (isDark) Color(0xFF52525B) else Color(0xFFBDBDBD)
                                         )
                                         Box(
                                             modifier = Modifier
                                                 .size(24.dp)
                                                 .clip(CircleShape)
-                                                .background(onBg)
-                                                .border(2.dp, pageBg, CircleShape),
+                                                .background(if (myActiveStories.isNotEmpty()) StoryPink else onBg)
+                                                .border(2.dp, pageBg, CircleShape)
+                                                .clickable(onClick = onOpenCreateStory),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Rounded.Add,
                                                 contentDescription = strings.addStory,
-                                                tint = pageBg,
+                                                tint = Color.White,
                                                 modifier = Modifier.size(15.dp)
                                             )
                                         }
                                     }
                                     Spacer(Modifier.height(6.dp))
                                     Text(
-                                        text = strings.addStory,
+                                        text = if (myActiveStories.isNotEmpty()) "Your Story" else strings.addStory,
                                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                                        color = mutedColor,
+                                        color = if (myRingState == StoryRingState.UNSEEN) onBg else mutedColor,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
 
-                            items(stories, key = { it.id }) { story ->
-                                val isOnline = story.authorId in onlineUserIds
+                            items(otherStoryGroups, key = { it.first().authorId }) { stack ->
+                                val latest = stack.last()
+                                val hasUnseen = stack.any { it.id !in seenStoryIds }
+                                val isOnline = latest.authorId in onlineUserIds
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     modifier = Modifier
-                                        .width(74.dp)
-                                        .clickable { activeStory = story }
+                                        .width(76.dp)
+                                        .clickable { activeStoryStack = stack }
+                                        .testTag("story_circle_${latest.authorUsername}")
                                 ) {
                                     Box(contentAlignment = Alignment.BottomEnd) {
-                                        UserAvatar(
-                                            imageUrl = story.authorAvatarUrl,
-                                            displayName = story.authorDisplayName,
-                                            size = 62.dp,
-                                            showStoryRing = true
+                                        StoryCircleAvatar(
+                                            imageUrl = latest.authorAvatarUrl,
+                                            displayName = latest.authorDisplayName,
+                                            size = 64.dp,
+                                            ringState = if (hasUnseen) StoryRingState.UNSEEN else StoryRingState.SEEN,
+                                            ringGapColor = pageBg,
+                                            seenRingColor = if (isDark) Color(0xFF52525B) else Color(0xFFBDBDBD)
                                         )
                                         if (isOnline) {
                                             Box(
@@ -321,9 +372,12 @@ fun HomeFeedScreen(
                                     }
                                     Spacer(Modifier.height(6.dp))
                                     Text(
-                                        text = story.authorUsername,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                                        color = onBg,
+                                        text = latest.authorUsername,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 11.5.sp,
+                                            fontWeight = if (hasUnseen) FontWeight.SemiBold else FontWeight.Normal
+                                        ),
+                                        color = if (hasUnseen) onBg else mutedColor,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -392,10 +446,12 @@ fun HomeFeedScreen(
                     }
                     is UiState.Success -> {
                         val visiblePosts = postsState.data.filter { post ->
-                            post.authorId !in blockedIds &&
+                            !post.archived &&
+                                !post.removed &&
+                                post.authorId !in blockedIds &&
                                 (feedFilter == "global" || post.authorId in followingIds || post.authorId == myProfile.userId)
                         }
-                        if (visiblePosts.isEmpty()) {
+                        if (visiblePosts.isEmpty() && visibleReels.isEmpty()) {
                             item(key = "empty_feed") {
                                 EmptyFeedCard(
                                     title = strings.feedEmptyTitle,
@@ -406,7 +462,9 @@ fun HomeFeedScreen(
                                 )
                             }
                         } else {
-                            items(visiblePosts, key = { it.id }) { post ->
+                            // Strictly Posts and Reels ONLY inside Home Feed — ZERO Stories!
+                            items(visiblePosts.size, key = { "post_${visiblePosts[it].id}" }) { idx ->
+                                val post = visiblePosts[idx]
                                 val isLiked = "post:${post.id}" in likedKeys
                                 val isSaved = post.id in savedPostIds
                                 val isMine = post.authorId == myProfile.userId
@@ -434,10 +492,25 @@ fun HomeFeedScreen(
                                     },
                                     onReport = { onOpenReport("post", post.id, "post by @${post.authorUsername}") },
                                     onBlock = { onBlockUser(post.authorId) },
+                                    onArchive = { onArchivePost(post.id) },
                                     onDelete = { onDeletePost(post.id) },
                                     onRecordValidView = { onRecordValidView(post) }
                                 )
                                 HorizontalDivider(thickness = 0.6.dp, color = hairline)
+
+                                // Compact Reels discovery shelf inside Home Feed (after 1st post)
+                                if (idx == 0 && visibleReels.isNotEmpty()) {
+                                    HomeReelsShelf(
+                                        reels = visibleReels,
+                                        onOpenReel = onOpenReel
+                                    )
+                                    HorizontalDivider(thickness = 0.6.dp, color = hairline)
+                                }
+                            }
+                            if (visiblePosts.isEmpty() && visibleReels.isNotEmpty()) {
+                                item(key = "home_reels_only") {
+                                    HomeReelsShelf(reels = visibleReels, onOpenReel = onOpenReel)
+                                }
                             }
                         }
                     }
@@ -446,18 +519,89 @@ fun HomeFeedScreen(
         }
     }
 
-    activeStory?.let { story ->
-        StoryViewerDialog(
-            story = story,
-            isMine = story.authorId == myProfile.userId,
-            isLiked = "story:${story.id}" in likedKeys,
-            onDismiss = { activeStory = null },
-            onReact = { onReactStory(story) },
-            onDelete = {
-                onDeleteStory(story.id)
-                activeStory = null
+    activeStoryStack?.let { stack ->
+        MultiStoryViewerDialog(
+            stories = stack,
+            currentUserId = myProfile.userId,
+            likedKeys = likedKeys,
+            onMarkSeen = { id ->
+                seenStoryIds = seenStore.markSeen(myProfile.userId, id)
+            },
+            onDismiss = { activeStoryStack = null },
+            onReact = onReactStory,
+            onArchive = { s ->
+                onArchiveStory(s.id)
+                activeStoryStack = null
+            },
+            onDelete = { s ->
+                onDeleteStory(s.id)
+                activeStoryStack = null
             }
         )
+    }
+}
+
+@Composable
+private fun HomeReelsShelf(
+    reels: List<Reel>,
+    onOpenReel: (String) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = "Reels",
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+            modifier = Modifier.padding(horizontal = 14.dp)
+        )
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            items(reels, key = { "home_reel_${it.id}" }) { reel ->
+                Box(
+                    modifier = Modifier
+                        .width(126.dp)
+                        .aspectRatio(9f / 14f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF18181B))
+                        .clickable { onOpenReel(reel.id) }
+                ) {
+                    if (reel.thumbnailUrl.startsWith("https://")) {
+                        AsyncImage(
+                            model = reel.thumbnailUrl,
+                            contentDescription = reel.caption,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Brush.verticalGradient(listOf(StoryPurple, StoryPink)))
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000))))
+                            .padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                        Text(
+                            text = formatCompactCount(reel.viewsCount),
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -510,6 +654,7 @@ private fun FeedPostItem(
     onShare: () -> Unit,
     onReport: () -> Unit,
     onBlock: () -> Unit,
+    onArchive: () -> Unit = {},
     onDelete: () -> Unit,
     onRecordValidView: () -> Unit = {}
 ) {
@@ -521,6 +666,15 @@ private fun FeedPostItem(
     var menuOpen by remember { mutableStateOf(false) }
     var showDoubleTapHeart by remember { mutableStateOf(false) }
     var videoPlaying by remember(post.id) { mutableStateOf(false) }
+    var songPlaying by remember(post.id) { mutableStateOf(false) }
+    var songPlayer by remember(post.id) { mutableStateOf<MediaPlayer?>(null) }
+
+    DisposableEffect(post.id) {
+        onDispose {
+            runCatching { songPlayer?.stop(); songPlayer?.release() }
+            songPlayer = null
+        }
+    }
     val heartTint by animateColorAsState(
         targetValue = if (isLiked) Color(0xFFEF4444) else onBg,
         label = "heartTint"
@@ -567,7 +721,8 @@ private fun FeedPostItem(
                 imageUrl = post.authorAvatarUrl,
                 displayName = post.authorDisplayName,
                 size = 38.dp,
-                showStoryRing = true,
+                // Strict Story/Post separation: NEVER display Story ring inside Home Feed posts
+                showStoryRing = false,
                 onClick = onOpenAuthor
             )
             Spacer(Modifier.width(10.dp))
@@ -657,7 +812,11 @@ private fun FeedPostItem(
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     if (isMine) {
                         DropdownMenuItem(
-                            text = { Text(strings.delete) },
+                            text = { Text("Archive Post") },
+                            onClick = { menuOpen = false; onArchive() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(strings.delete, color = MaterialTheme.colorScheme.error) },
                             onClick = { menuOpen = false; onDelete() }
                         )
                     } else {
@@ -955,6 +1114,64 @@ private fun FeedPostItem(
                     style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 19.sp)
                 )
             }
+            if (post.musicTitle.isNotBlank()) {
+                Surface(
+                    onClick = {
+                        if (post.musicAudioUrl.startsWith("https://")) {
+                            if (songPlaying) {
+                                runCatching { songPlayer?.pause() }
+                                songPlaying = false
+                            } else {
+                                if (songPlayer == null) {
+                                    runCatching {
+                                        MediaPlayer().apply {
+                                            setDataSource(post.musicAudioUrl)
+                                            setOnCompletionListener { songPlaying = false }
+                                            setOnPreparedListener { start(); songPlaying = true }
+                                            prepareAsync()
+                                            songPlayer = this
+                                        }
+                                    }
+                                } else {
+                                    runCatching { songPlayer?.start(); songPlaying = true }
+                                }
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(50),
+                    color = if (isDark) Color(0xFF1F2421) else Color(0xFFF3F4F6)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = if (songPlaying) Icons.Rounded.Pause else Icons.Rounded.MusicNote,
+                            contentDescription = "Song",
+                            tint = StoryPink,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = buildString {
+                                append(post.musicTitle)
+                                if (post.musicArtist.isNotBlank()) append(" · ${post.musicArtist}")
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = onBg,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+            if (post.taggedPeople.isNotEmpty()) {
+                Text(
+                    text = "Tagged: " + post.taggedPeople.joinToString(" ") { "@$it" },
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    color = StoryPink
+                )
+            }
             if (post.hashtags.isNotEmpty()) {
                 Text(
                     text = post.hashtags.joinToString(" ") { "#$it" },
@@ -1020,213 +1237,4 @@ private fun EmptyFeedCard(
     }
 }
 
-@Composable
-private fun StoryViewerDialog(
-    story: Story,
-    isMine: Boolean,
-    isLiked: Boolean,
-    onDismiss: () -> Unit,
-    onReact: () -> Unit,
-    onDelete: () -> Unit
-) {
-    val strings = LocalAppStrings.current
-    var progress by remember(story.id) { mutableFloatStateOf(0f) }
-    val isVideoStory = story.mediaType == "video" ||
-        story.mediaUrl.lowercase().let { it.contains(".mp4") || it.contains(".webm") || it.contains(".mov") }
-    var audioPlayer by remember(story.id) { mutableStateOf<MediaPlayer?>(null) }
 
-    DisposableEffect(story.id) {
-        if (story.musicAudioUrl.startsWith("https://") && !isVideoStory) {
-            runCatching {
-                MediaPlayer().apply {
-                    setDataSource(story.musicAudioUrl)
-                    setOnPreparedListener { start() }
-                    prepareAsync()
-                    audioPlayer = this
-                }
-            }
-        }
-        onDispose {
-            runCatching { audioPlayer?.stop(); audioPlayer?.release() }
-            audioPlayer = null
-        }
-    }
-
-    LaunchedEffect(story.id) {
-        val totalMs = if (isVideoStory) 15_000L else 6000L
-        val step = 60L
-        var elapsed = 0L
-        while (elapsed < totalMs) {
-            delay(step)
-            elapsed += step
-            progress = (elapsed.toFloat() / totalMs).coerceIn(0f, 1f)
-        }
-        onDismiss()
-    }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black)
-        ) {
-            if (isVideoStory && story.mediaUrl.startsWith("https://")) {
-                AndroidView(
-                    factory = { ctx ->
-                        VideoView(ctx).apply {
-                            setVideoURI(Uri.parse(story.mediaUrl))
-                            setOnPreparedListener { mp -> mp.isLooping = true; start() }
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else if (story.mediaUrl.startsWith("https://")) {
-                AsyncImage(
-                    model = story.mediaUrl,
-                    contentDescription = story.caption,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(listOf(StoryYellow, StoryPink, StoryPurple))
-                        )
-                )
-            }
-
-            if (story.stickerText.isNotBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = Color.White.copy(alpha = 0.92f),
-                    shadowElevation = 6.dp,
-                    modifier = Modifier.align(Alignment.Center)
-                ) {
-                    Text(
-                        text = story.stickerText,
-                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
-                        color = Color(0xFF0E1210),
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
-                    )
-                }
-            }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color(0x99000000), Color.Transparent, Color(0xCC000000))
-                        )
-                    )
-            )
-
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 16.dp, vertical = 20.dp),
-                verticalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        color = Color.White,
-                        trackColor = Color.White.copy(alpha = 0.3f),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(50))
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            UserAvatar(story.authorAvatarUrl, story.authorDisplayName, size = 38.dp)
-                            Spacer(Modifier.width(10.dp))
-                            Column {
-                                Text(
-                                    "@${story.authorUsername}",
-                                    color = Color.White,
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                                )
-                                val hoursLeft = ((story.expiresAtMs - System.currentTimeMillis()) / 3_600_000L).coerceAtLeast(0L)
-                                Text(
-                                    if (hoursLeft > 0) "${hoursLeft}h left · ${strings.storyExpiresIn}" else strings.storyExpiresIn,
-                                    color = Color.White.copy(alpha = 0.8f),
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            }
-                        }
-                        Row {
-                            if (isMine) {
-                                IconButton(onClick = onDelete) {
-                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = strings.delete, tint = Color.White)
-                                }
-                            }
-                            IconButton(onClick = onDismiss) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Close story", tint = Color.White)
-                            }
-                        }
-                    }
-
-                    if (story.musicTitle.isNotBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = Color.Black.copy(alpha = 0.55f)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = buildString {
-                                        append(story.musicTitle)
-                                        if (story.musicArtist.isNotBlank()) append(" · ${story.musicArtist}")
-                                    },
-                                    color = Color.White,
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (story.caption.isNotBlank()) {
-                        Text(
-                            text = story.caption,
-                            color = Color.White,
-                            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold)
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = onReact) {
-                            Icon(
-                                imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
-                                contentDescription = strings.like,
-                                tint = if (isLiked) StoryPink else Color.White,
-                                modifier = Modifier.size(28.dp)
-                            )
-                        }
-                        Text(
-                            "${story.reactionsCount} ${strings.storyViewers}",
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                    }
-                }
-            }
-        }
-    }
-}

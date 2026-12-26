@@ -37,12 +37,15 @@ import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.GridOn
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Videocam
@@ -86,6 +89,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.core.i18n.AppLanguage
 import com.example.core.i18n.LocalAppStrings
+import com.example.data.local.SeenStoriesStore
 import com.example.data.model.Post
 import com.example.data.model.Reel
 import com.example.data.model.Story
@@ -94,6 +98,8 @@ import com.example.data.model.UserProfile
 import com.example.data.storage.StorageRepository
 import com.example.data.storage.UploadProgressState
 import com.example.ui.components.ProfileHighlightsSection
+import com.example.ui.components.StoryCircleAvatar
+import com.example.ui.components.StoryRingState
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.VerifiedBadge
 import com.example.ui.components.formatCompactCount
@@ -129,6 +135,12 @@ fun ProfileScreen(
     savedPosts: List<Post>,
     taggedPosts: List<Post> = emptyList(),
     highlights: List<Story> = emptyList(),
+    activeStories: List<Story> = emptyList(),
+    archivedStories: List<Story> = emptyList(),
+    archivedPosts: List<Post> = emptyList(),
+    currentUserId: String = profile.userId,
+    likedKeys: Set<String> = emptySet(),
+    savedPostIds: Set<String> = emptySet(),
     isFollowing: Boolean,
     isBlocked: Boolean,
     isAdmin: Boolean,
@@ -142,6 +154,17 @@ fun ProfileScreen(
     onOpenReel: (String) -> Unit = { onOpenReels() },
     onEditReel: (Reel) -> Unit = {},
     onDeleteReel: (String) -> Unit = {},
+    onLikePost: (Post) -> Unit = {},
+    onSavePost: (String) -> Unit = {},
+    onCommentPost: (Post) -> Unit = {},
+    onSharePost: (Post) -> Unit = {},
+    onArchivePost: (String) -> Unit = {},
+    onRestorePost: (String) -> Unit = {},
+    onDeletePost: (String) -> Unit = {},
+    onReactStory: (Story) -> Unit = {},
+    onArchiveStory: (String) -> Unit = {},
+    onRestoreStory: (String) -> Unit = {},
+    onDeleteStory: (String) -> Unit = {},
     onToggleFollow: () -> Unit,
     onToggleBlock: () -> Unit,
     onMessageClick: () -> Unit,
@@ -179,15 +202,28 @@ fun ProfileScreen(
     var showEditDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showArchiveSheet by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
-    var selectedHighlight by remember { mutableStateOf<Story?>(null) }
+    var storyViewerStack by remember { mutableStateOf<List<Story>?>(null) }
+    var selectedPost by remember { mutableStateOf<Post?>(null) }
+
+    val seenStore = remember(context) { SeenStoriesStore(context) }
+    var seenStoryIds by remember(currentUserId) { mutableStateOf(seenStore.loadSeenIds(currentUserId)) }
+    val now = System.currentTimeMillis()
+    val liveStories = remember(activeStories, now) {
+        activeStories.filter { it.expiresAtMs > now && !it.archived }
+            .sortedBy { it.createdAt?.toDate()?.time ?: 0L }
+    }
+    val profileRingState = remember(liveStories, seenStoryIds) {
+        when {
+            liveStories.isEmpty() -> StoryRingState.NONE
+            liveStories.any { it.id !in seenStoryIds } -> StoryRingState.UNSEEN
+            else -> StoryRingState.SEEN
+        }
+    }
 
     val canMessage = !isOwnProfile && !isBlocked && (profile.messagePrivacy == "everyone" || isFollowing)
     val bioUrls = remember(profile.bio) { UrlPattern.findAll(profile.bio).map { it.value }.toList() }
-    val totalEngagement = remember(posts, reels) {
-        posts.sumOf { it.likesCount + it.commentsCount + it.sharesCount } +
-            reels.sumOf { it.likesCount + it.commentsCount + it.sharesCount }
-    }
 
     val shareProfileAction: () -> Unit = {
         val shareText = "Check out ${profile.displayName} (@${profile.username}) on Indian Instagram!"
@@ -260,6 +296,17 @@ fun ProfileScreen(
                     }
                 }
                 if (isOwnProfile) {
+                    IconButton(
+                        onClick = { showArchiveSheet = true },
+                        modifier = Modifier.testTag("profile_archive_button")
+                    ) {
+                        Icon(
+                            Icons.Rounded.History,
+                            contentDescription = "Story & Post Archive",
+                            tint = onBg,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
                     IconButton(onClick = { showSettingsDialog = true }, modifier = Modifier.testTag("profile_settings_button")) {
                         Icon(Icons.Rounded.Menu, contentDescription = strings.settings, tint = onBg, modifier = Modifier.size(26.dp))
                     }
@@ -304,12 +351,18 @@ fun ProfileScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(contentAlignment = Alignment.BottomEnd) {
-                                UserAvatar(
+                                StoryCircleAvatar(
                                     imageUrl = profile.avatarUrl,
                                     displayName = profile.displayName,
-                                    size = 86.dp,
-                                    showStoryRing = true,
-                                    onClick = { if (isOwnProfile) onOpenCreateStory() }
+                                    size = 82.dp,
+                                    ringState = profileRingState,
+                                    ringGapColor = pageBg,
+                                    onClick = {
+                                        when {
+                                            liveStories.isNotEmpty() -> storyViewerStack = liveStories
+                                            isOwnProfile -> onOpenCreateStory()
+                                        }
+                                    }
                                 )
                                 if (isOwnProfile) {
                                     Box(
@@ -318,7 +371,8 @@ fun ProfileScreen(
                                             .clip(CircleShape)
                                             .background(onBg)
                                             .border(2.dp, pageBg, CircleShape)
-                                            .clickable(onClick = onOpenCreateStory),
+                                            .clickable(onClick = onOpenCreateStory)
+                                            .testTag("profile_add_story_badge"),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(Icons.Rounded.Add, contentDescription = strings.addStory, tint = pageBg, modifier = Modifier.size(16.dp))
@@ -568,7 +622,7 @@ fun ProfileScreen(
                         onBg = onBg,
                         muted = muted,
                         storyHighlights = highlights,
-                        onOpenStoryHighlight = { selectedHighlight = it }
+                        onOpenStoryHighlight = { storyViewerStack = listOf(it) }
                     )
                 }
 
@@ -807,11 +861,14 @@ fun ProfileScreen(
                                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                                                 rowItems.forEach { post ->
                                                     val isVideo = post.mediaType == "video"
+                                                    val isCarousel = post.mediaUrls.size > 1
                                                     Box(
                                                         modifier = Modifier
                                                             .weight(1f)
                                                             .aspectRatio(1f)
-                                                            .background(if (isDark) Color(0xFF1A1E22) else Color(0xFFF3F4F6)),
+                                                            .background(if (isDark) Color(0xFF1A1E22) else Color(0xFFF3F4F6))
+                                                            .clickable { selectedPost = post }
+                                                            .testTag("profile_post_tile_${post.id}"),
                                                         contentAlignment = Alignment.Center
                                                     ) {
                                                         if (post.mediaUrl.startsWith("https://")) {
@@ -830,6 +887,27 @@ fun ProfileScreen(
                                                                         .align(Alignment.TopEnd)
                                                                         .padding(6.dp)
                                                                         .size(18.dp)
+                                                                )
+                                                            } else if (isCarousel) {
+                                                                Icon(
+                                                                    imageVector = Icons.Rounded.Collections,
+                                                                    contentDescription = "Carousel",
+                                                                    tint = Color.White,
+                                                                    modifier = Modifier
+                                                                        .align(Alignment.TopEnd)
+                                                                        .padding(6.dp)
+                                                                        .size(18.dp)
+                                                                )
+                                                            }
+                                                            if (post.musicTitle.isNotBlank()) {
+                                                                Icon(
+                                                                    imageVector = Icons.Rounded.MusicNote,
+                                                                    contentDescription = "Has song",
+                                                                    tint = Color.White,
+                                                                    modifier = Modifier
+                                                                        .align(Alignment.BottomEnd)
+                                                                        .padding(6.dp)
+                                                                        .size(16.dp)
                                                                 )
                                                             }
                                                         } else {
@@ -864,31 +942,62 @@ fun ProfileScreen(
         }
     }
 
-    selectedHighlight?.let { story ->
-        AlertDialog(
-            onDismissRequest = { selectedHighlight = null },
-            title = { Text("@${story.authorUsername}") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (story.mediaUrl.startsWith("https://")) {
-                        AsyncImage(
-                            model = story.mediaUrl,
-                            contentDescription = story.caption,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(220.dp)
-                                .clip(RoundedCornerShape(14.dp)),
-                            contentScale = ContentScale.Crop
-                        )
-                    }
-                    if (story.caption.isNotBlank()) {
-                        Text(story.caption, style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
+    storyViewerStack?.let { stack ->
+        MultiStoryViewerDialog(
+            stories = stack,
+            currentUserId = currentUserId,
+            likedKeys = likedKeys,
+            onMarkSeen = { sid ->
+                seenStoryIds = seenStore.markSeen(currentUserId, sid)
             },
-            confirmButton = {
-                TextButton(onClick = { selectedHighlight = null }) { Text("Close") }
+            onDismiss = { storyViewerStack = null },
+            onReact = onReactStory,
+            onArchive = { s ->
+                onArchiveStory(s.id)
+                storyViewerStack = null
+            },
+            onDelete = { s ->
+                onDeleteStory(s.id)
+                storyViewerStack = null
             }
+        )
+    }
+
+    selectedPost?.let { post ->
+        FullPostViewerDialog(
+            post = post,
+            isMine = post.authorId == currentUserId,
+            isLiked = "post:${post.id}" in likedKeys,
+            isSaved = post.id in savedPostIds,
+            onDismiss = { selectedPost = null },
+            onLike = { onLikePost(post) },
+            onComment = { onCommentPost(post) },
+            onSave = { onSavePost(post.id) },
+            onShare = { onSharePost(post) },
+            onArchive = {
+                onArchivePost(post.id)
+                selectedPost = null
+            },
+            onDelete = {
+                onDeletePost(post.id)
+                selectedPost = null
+            }
+        )
+    }
+
+    if (showArchiveSheet && isOwnProfile) {
+        ProfileArchiveSheet(
+            archivedStories = archivedStories,
+            archivedPosts = archivedPosts,
+            onDismiss = { showArchiveSheet = false },
+            onOpenArchivedStory = { s ->
+                showArchiveSheet = false
+                storyViewerStack = listOf(s)
+            },
+            onRestoreStory = onRestoreStory,
+            onDeleteStory = onDeleteStory,
+            onRestorePost = onRestorePost,
+            onDeletePost = onDeletePost
         )
     }
 

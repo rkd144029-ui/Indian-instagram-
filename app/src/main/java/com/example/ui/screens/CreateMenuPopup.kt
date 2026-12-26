@@ -64,12 +64,10 @@ import com.example.ui.theme.StoryPink
 import com.example.ui.theme.StoryPurple
 
 /**
- * Colorful Instagram-style 4-option Create Popup Menu opened by the Header '+' button
- * and the 'Your Story' '+' badge:
- * 1. REELS — Video upload & publish
- * 2. POST  — Single / Multiple photos or video, caption, location & hashtags
- * 3. STORY — Photo / Video, text, stickers & music (24h auto-expire)
- * 4. LIVE  — Honest Live streaming setup (requires real RTMP/WebRTC SDK integration)
+ * Instagram-style 3-option Upload Selection Menu opened by the Header '+' button:
+ * 1. Post  — Photo/Video, Song, Tag People & Location (permanent on Profile)
+ * 2. Story — Photo/Video, Text, Music, Stickers, Mention, Draw & Effects (24h auto-expire + Archive)
+ * 3. Reel  — Short Video, Music, Cover Photo, Effects & Tag People
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -114,95 +112,86 @@ fun CreateMenuPopup(
                 }
             }
 
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                CreateMenuOptionCard(
-                    title = "REELS",
-                    subtitle = "Short Video & Hashtags",
-                    icon = Icons.Rounded.PlayCircle,
-                    gradient = listOf(StoryOrange, StoryPink),
-                    tag = "create_menu_reels",
-                    modifier = Modifier.weight(1f),
-                    onClick = { onDismiss(); onSelectReel() }
-                )
-                CreateMenuOptionCard(
-                    title = "POST",
-                    subtitle = "Multi-Photo, Video & Location",
-                    icon = Icons.Rounded.GridOn,
-                    gradient = listOf(ChatPink, ChatPurple),
-                    tag = "create_menu_post",
-                    modifier = Modifier.weight(1f),
-                    onClick = { onDismiss(); onSelectPost() }
-                )
-            }
+            CreateMenuOptionRow(
+                number = "1",
+                title = "Post",
+                subtitle = "Photo, Video, Song, Tag People & Location",
+                icon = Icons.Rounded.GridOn,
+                gradient = listOf(ChatPink, ChatPurple),
+                tag = "create_menu_post",
+                onClick = { onDismiss(); onSelectPost() }
+            )
 
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                CreateMenuOptionCard(
-                    title = "STORY",
-                    subtitle = "Text, Stickers, Music (24h)",
-                    icon = Icons.Rounded.AutoAwesome,
-                    gradient = listOf(StoryPurple, ChatBlue),
-                    tag = "create_menu_story",
-                    modifier = Modifier.weight(1f),
-                    onClick = { onDismiss(); onSelectStory() }
-                )
-                CreateMenuOptionCard(
-                    title = "LIVE",
-                    subtitle = "Broadcast Setup",
-                    icon = Icons.Rounded.LiveTv,
-                    gradient = listOf(Color(0xFFDC2626), Color(0xFFF97316)),
-                    tag = "create_menu_live",
-                    modifier = Modifier.weight(1f),
-                    onClick = { onDismiss(); onSelectLive() }
-                )
-            }
+            CreateMenuOptionRow(
+                number = "2",
+                title = "Story",
+                subtitle = "Photo/Video, Text, Music, Stickers, Mention, Draw & Effects (24h)",
+                icon = Icons.Rounded.AutoAwesome,
+                gradient = listOf(StoryPurple, ChatBlue),
+                tag = "create_menu_story",
+                onClick = { onDismiss(); onSelectStory() }
+            )
+
+            CreateMenuOptionRow(
+                number = "3",
+                title = "Reel",
+                subtitle = "Short Video, Music, Cover Photo, Effects & Tag People",
+                icon = Icons.Rounded.PlayCircle,
+                gradient = listOf(StoryOrange, StoryPink),
+                tag = "create_menu_reels",
+                onClick = { onDismiss(); onSelectReel() }
+            )
         }
     }
 }
 
 @Composable
-private fun CreateMenuOptionCard(
+private fun CreateMenuOptionRow(
+    number: String,
     title: String,
     subtitle: String,
     icon: ImageVector,
     gradient: List<Color>,
     tag: String,
-    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    Box(
-        modifier = modifier
-            .height(126.dp)
-            .clip(RoundedCornerShape(22.dp))
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(20.dp),
+        color = Color.Transparent,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
             .background(Brush.linearGradient(gradient))
-            .clickable(onClick = onClick)
-            .padding(16.dp)
             .testTag(tag)
     ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.SpaceBetween
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
                     .background(Color.White.copy(alpha = 0.24f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(icon, contentDescription = title, tint = Color.White, modifier = Modifier.size(26.dp))
             }
-            Spacer(Modifier.height(10.dp))
-            Column {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = title,
+                    text = "$number. $title",
                     color = Color.White,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold, letterSpacing = 0.6.sp)
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold, letterSpacing = 0.3.sp)
                 )
                 Text(
                     text = subtitle,
-                    color = Color.White.copy(alpha = 0.9f),
+                    color = Color.White.copy(alpha = 0.92f),
                     style = MaterialTheme.typography.labelSmall,
-                    maxLines = 1
+                    maxLines = 2
                 )
             }
         }

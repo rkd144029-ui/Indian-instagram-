@@ -266,5 +266,57 @@ class ProductionReadinessTest {
         assertTrue(reloaded.loadRecentQueries(owner).isEmpty())
         assertTrue(reloaded.loadRecentAccounts(owner).isEmpty())
     }
+
+    @Test
+    fun seenStoriesStore_persistsSeenIdsAndCapsAtLimit() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val owner = "seen_owner_${System.currentTimeMillis()}"
+        val store = com.example.data.local.SeenStoriesStore(context)
+
+        assertTrue(store.loadSeenIds(owner).isEmpty())
+        store.markSeen(owner, "story_1")
+        store.markSeen(owner, "story_2")
+        store.markSeen(owner, "story_1") // idempotent dedupe
+
+        // Fresh instance simulates app restart
+        val reloaded = com.example.data.local.SeenStoriesStore(context).loadSeenIds(owner)
+        assertEquals(setOf("story_1", "story_2"), reloaded)
+
+        // Cap check: adding 520 unique stories keeps total <= 500
+        for (i in 1..520) {
+            store.markSeen(owner, "bulk_$i")
+        }
+        val afterCap = com.example.data.local.SeenStoriesStore(context).loadSeenIds(owner)
+        assertEquals(500, afterCap.size)
+        assertTrue("Latest seen ID must be retained", "bulk_520" in afterCap)
+    }
+
+    @Test
+    fun storyDrawStrokes_roundTripsAndStaysUnderFirestoreLimit() {
+        val stroke = com.example.ui.components.StoryDrawStroke(
+            colorHex = "#FDE047",
+            points = listOf(0.1f to 0.2f, 0.5f to 0.6f, 1.5f to -0.2f)
+        )
+        val encoded = com.example.ui.components.serializeDrawStrokes(listOf(stroke))
+        assertTrue(encoded.isNotBlank())
+        val decoded = com.example.ui.components.deserializeDrawStrokes(encoded)
+        assertEquals(1, decoded.size)
+        assertEquals("#FDE047", decoded.first().colorHex)
+        assertEquals(3, decoded.first().points.size)
+        // Out-of-bounds coords clamped into [0, 1]
+        assertEquals(1.0f, decoded.first().points.last().first, 0.001f)
+        assertEquals(0.0f, decoded.first().points.last().second, 0.001f)
+
+        // Heavy multi-stroke payload stays strictly <= 7200 chars (Firestore limit 8000)
+        val heavy = (1..200).map { idx ->
+            com.example.ui.components.StoryDrawStroke(
+                colorHex = "#FFFFFF",
+                points = (0..40).map { p -> (p / 40f) to ((idx % 10) / 10f) }
+            )
+        }
+        val heavyEncoded = com.example.ui.components.serializeDrawStrokes(heavy)
+        assertTrue("Encoded strokes must stay <= 7200 chars, was ${heavyEncoded.length}", heavyEncoded.length <= 7200)
+    }
 }
+
 

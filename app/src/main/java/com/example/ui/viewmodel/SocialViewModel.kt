@@ -88,8 +88,20 @@ class SocialViewModel(
     val reelsState: StateFlow<UiState<List<Reel>>> =
         contentRepo.observePublicReels().asUiState("reels")
 
+    val myStoriesState: StateFlow<UiState<List<Story>>> =
+        contentRepo.observeMyStories(currentUserId).asUiState("myStories")
+
     val storiesState: StateFlow<UiState<List<Story>>> =
-        contentRepo.observeActiveStories().asUiState("stories")
+        combine(
+            contentRepo.observeActiveStories().catch { error -> unwrapOrThrow(error, "stories"); emit(emptyList()) },
+            contentRepo.observeMyStories(currentUserId).catch { error -> unwrapOrThrow(error, "myStories"); emit(emptyList()) }
+        ) { publicActive, mineAll ->
+            val now = System.currentTimeMillis()
+            val merged = LinkedHashMap<String, Story>()
+            mineAll.filter { it.expiresAtMs > now && !it.archived }.forEach { merged[it.id] = it }
+            publicActive.filter { it.expiresAtMs > now && !it.archived }.forEach { merged.putIfAbsent(it.id, it) }
+            UiState.Success(merged.values.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }) as UiState<List<Story>>
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
     val hashtagsState: StateFlow<UiState<List<Hashtag>>> =
         contentRepo.observeTrendingHashtags().asUiState("hashtags")
@@ -306,8 +318,8 @@ class SocialViewModel(
         opsRepo.observeMessages(conversationId)
             .catch { error -> unwrapOrThrow(error, "messages"); emit(emptyList()) }
 
-    fun observeUserPosts(userId: String): Flow<List<Post>> =
-        contentRepo.observeUserPosts(userId)
+    fun observeUserPosts(userId: String, includeArchived: Boolean = false): Flow<List<Post>> =
+        contentRepo.observeUserPosts(userId, includeArchived = includeArchived)
             .catch { error -> unwrapOrThrow(error, "userPosts"); emit(emptyList()) }
 
     fun observeUserReels(userId: String, includePrivate: Boolean = false): Flow<List<Reel>> =
@@ -372,11 +384,27 @@ class SocialViewModel(
         hashtags: String,
         visibility: String,
         mediaUrls: List<String> = emptyList(),
-        location: String = ""
+        location: String = "",
+        taggedPeople: String = "",
+        musicTitle: String = "",
+        musicArtist: String = "",
+        musicAudioUrl: String = ""
     ) {
         val me = currentProfile() ?: return
         runAction(successMessage = "Post published") {
-            contentRepo.createPost(me, caption, mediaUrl, hashtags, visibility, mediaUrls, location)
+            contentRepo.createPost(
+                author = me,
+                captionRaw = caption,
+                mediaUrlRaw = mediaUrl,
+                hashtagsRaw = hashtags,
+                visibilityRaw = visibility,
+                mediaUrlsRaw = mediaUrls,
+                locationRaw = location,
+                taggedPeopleRaw = taggedPeople,
+                musicTitleRaw = musicTitle,
+                musicArtistRaw = musicArtist,
+                musicAudioUrlRaw = musicAudioUrl
+            )
         }
     }
 
@@ -470,7 +498,11 @@ class SocialViewModel(
         stickerText: String = "",
         musicTitle: String = "",
         musicArtist: String = "",
-        musicAudioUrl: String = ""
+        musicAudioUrl: String = "",
+        mention: String = "",
+        effect: String = "none",
+        drawData: String = "",
+        textColorHex: String = "#FFFFFF"
     ) {
         val me = currentProfile() ?: return
         runAction(successMessage = "Story live for 24h") {
@@ -480,10 +512,24 @@ class SocialViewModel(
                 stickerTextRaw = stickerText,
                 musicTitleRaw = musicTitle,
                 musicArtistRaw = musicArtist,
-                musicAudioUrlRaw = musicAudioUrl
+                musicAudioUrlRaw = musicAudioUrl,
+                mentionRaw = mention,
+                effectRaw = effect,
+                drawDataRaw = drawData,
+                textColorHexRaw = textColorHex
             )
         }
     }
+
+    fun setPostArchived(postId: String, archived: Boolean) =
+        runAction(if (archived) "Post moved to Archive" else "Post restored to Profile") {
+            contentRepo.setPostArchived(postId, archived)
+        }
+
+    fun setStoryArchived(storyId: String, archived: Boolean) =
+        runAction(if (archived) "Story moved to Archive" else "Story restored") {
+            contentRepo.setStoryArchived(storyId, archived)
+        }
 
     fun deletePost(postId: String) = runAction("Post removed") { contentRepo.deletePost(postId) }
     fun deleteReel(reelId: String) = runAction("Reel removed") { contentRepo.deleteReel(reelId) }

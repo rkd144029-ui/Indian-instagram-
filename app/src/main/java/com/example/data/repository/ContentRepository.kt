@@ -47,23 +47,23 @@ class ContentRepository(
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(Post::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .filter { !it.removed }
+                        .filter { !it.removed && !it.archived }
                         .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
                 }
                 .catch { error -> logFlowError(error, uid, OperationType.LIST, "posts"); throw error }
         )
     }
 
-    fun observeUserPosts(authorId: String): Flow<List<Post>> = flow {
+    fun observeUserPosts(authorId: String, includeArchived: Boolean = false): Flow<List<Post>> = flow {
         val uid = requireUserId()
         emitAll(
             db.collection("posts")
                 .whereEqualTo("authorId", authorId)
-                .limit(50)
+                .limit(100)
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(Post::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .filter { !it.removed }
+                        .filter { !it.removed && ((includeArchived && authorId == uid) || !it.archived) }
                         .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
                 }
                 .catch { error -> logFlowError(error, uid, OperationType.LIST, "posts"); throw error }
@@ -119,20 +119,35 @@ class ContentRepository(
         emitAll(
             db.collection("stories")
                 .whereEqualTo("audience", "public")
-                .limit(40)
+                .limit(80)
                 .snapshots()
                 .map { snap ->
                     val now = System.currentTimeMillis()
-                    val all = snap.toObjects(Story::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    // Automatically remove the current user's own expired stories (24h TTL)
-                    all.filter { it.expiresAtMs <= now && it.authorId == uid && it.id.isNotBlank() }
-                        .forEach { expired ->
-                            runCatching { db.collection("stories").document(expired.id).delete() }
-                        }
-                    all.filter { it.expiresAtMs > now }
+                    snap.toObjects(Story::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        // Strictly hide expired (>24h) and archived stories; NEVER delete so Owner Story Archive keeps them
+                        .filter { it.expiresAtMs > now && !it.archived }
                         .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
                 }
                 .catch { error -> logFlowError(error, uid, OperationType.LIST, "stories"); throw error }
+        )
+    }
+
+    fun observeMyStories(ownerUid: String): Flow<List<Story>> = flow {
+        val uid = requireUserId()
+        if (ownerUid != uid) {
+            emit(emptyList())
+            return@flow
+        }
+        emitAll(
+            db.collection("stories")
+                .whereEqualTo("authorId", uid)
+                .limit(100)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(Story::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error -> logFlowError(error, uid, OperationType.LIST, "my_stories"); throw error }
         )
     }
 
@@ -187,7 +202,11 @@ class ContentRepository(
         hashtagsRaw: String,
         visibilityRaw: String,
         mediaUrlsRaw: List<String> = emptyList(),
-        locationRaw: String = ""
+        locationRaw: String = "",
+        taggedPeopleRaw: String = "",
+        musicTitleRaw: String = "",
+        musicArtistRaw: String = "",
+        musicAudioUrlRaw: String = ""
     ): Result<Unit> {
         var path = "posts"
         return try {
@@ -204,6 +223,15 @@ class ContentRepository(
                 else -> "image"
             }
             val tags = sanitizeHashtags("$hashtagsRaw $caption")
+            val taggedPeople = taggedPeopleRaw
+                .split(',', ' ', '\n')
+                .map { it.trim().removePrefix("@").lowercase() }
+                .filter { it.matches(Regex("^[a-z0-9_]{2,24}$")) }
+                .distinct()
+                .take(15)
+            val musicTitle = musicTitleRaw.trim().take(80)
+            val musicArtist = musicArtistRaw.trim().take(80)
+            val musicAudioUrl = sanitizeHttpsUrl(musicAudioUrlRaw)
             val visibility = if (visibilityRaw == "followers") "followers" else "public"
             val location = locationRaw.trim().take(100)
 
@@ -224,11 +252,16 @@ class ContentRepository(
                 "commentsCount" to 0L,
                 "sharesCount" to 0L,
                 "removed" to false,
+                "archived" to false,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             if (finalMediaUrls.isNotEmpty()) payload["mediaUrls"] = finalMediaUrls
             if (location.isNotEmpty()) payload["location"] = location
+            if (taggedPeople.isNotEmpty()) payload["taggedPeople"] = taggedPeople
+            if (musicTitle.isNotEmpty()) payload["musicTitle"] = musicTitle
+            if (musicArtist.isNotEmpty()) payload["musicArtist"] = musicArtist
+            if (musicAudioUrl.isNotEmpty()) payload["musicAudioUrl"] = musicAudioUrl
             batch.set(postRef, payload)
             batch.update(
                 db.collection("profiles").document(uid),
@@ -411,7 +444,11 @@ class ContentRepository(
         stickerTextRaw: String = "",
         musicTitleRaw: String = "",
         musicArtistRaw: String = "",
-        musicAudioUrlRaw: String = ""
+        musicAudioUrlRaw: String = "",
+        mentionRaw: String = "",
+        effectRaw: String = "none",
+        drawDataRaw: String = "",
+        textColorHexRaw: String = "#FFFFFF"
     ): Result<Unit> {
         var path = "stories"
         return try {
@@ -419,11 +456,15 @@ class ContentRepository(
             val caption = captionRaw.trim().take(240)
             val mediaUrl = sanitizeHttpsUrl(mediaUrlRaw)
             val stickerText = stickerTextRaw.trim().take(60)
+            val mention = mentionRaw.trim().removePrefix("@").take(38)
+            val effect = effectRaw.trim().lowercase().take(24).ifBlank { "none" }
+            val drawData = drawDataRaw.take(7900)
+            val textColorHex = textColorHexRaw.trim().take(16).ifBlank { "#FFFFFF" }
             val musicTitle = musicTitleRaw.trim().take(80)
             val musicArtist = musicArtistRaw.trim().take(80)
             val musicAudioUrl = sanitizeHttpsUrl(musicAudioUrlRaw)
-            require(caption.isNotEmpty() || mediaUrl.isNotEmpty() || stickerText.isNotEmpty()) {
-                "Add a story caption, sticker, or photo/video."
+            require(caption.isNotEmpty() || mediaUrl.isNotEmpty() || stickerText.isNotEmpty() || drawData.isNotEmpty()) {
+                "Add a story photo, video, text, sticker, or drawing."
             }
             val lowerUrl = mediaUrl.lowercase()
             val mediaType = when {
@@ -444,12 +485,17 @@ class ContentRepository(
                 "mediaUrl" to mediaUrl,
                 "mediaType" to mediaType,
                 "caption" to caption,
+                "textColorHex" to textColorHex,
+                "effect" to effect,
                 "audience" to audience,
                 "reactionsCount" to 0L,
                 "expiresAtMs" to expiresAtMs,
+                "archived" to false,
                 "createdAt" to FieldValue.serverTimestamp()
             )
             if (stickerText.isNotEmpty()) payload["stickerText"] = stickerText
+            if (mention.isNotEmpty()) payload["mention"] = mention
+            if (drawData.isNotEmpty()) payload["drawData"] = drawData
             if (musicTitle.isNotEmpty()) payload["musicTitle"] = musicTitle
             if (musicArtist.isNotEmpty()) payload["musicArtist"] = musicArtist
             if (musicAudioUrl.isNotEmpty()) payload["musicAudioUrl"] = musicAudioUrl
@@ -459,6 +505,45 @@ class ContentRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setPostArchived(postId: String, archived: Boolean): Result<Unit> {
+        val path = "posts/$postId"
+        return try {
+            requireUserId()
+            require(postId.isNotBlank()) { "Post ID missing." }
+            db.collection("posts").document(postId).update(
+                mapOf(
+                    "archived" to archived,
+                    // Moving archived posts to followers visibility prevents them from showing in public feeds
+                    "visibility" to if (archived) "followers" else "public",
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setStoryArchived(storyId: String, archived: Boolean): Result<Unit> {
+        val path = "stories/$storyId"
+        return try {
+            requireUserId()
+            require(storyId.isNotBlank()) { "Story ID missing." }
+            db.collection("stories").document(storyId).update(
+                mapOf("archived" to archived)
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }

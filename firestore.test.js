@@ -740,3 +740,116 @@ test("Global Account Search: cross-device exact/partial/displayName queries, two
   await assertFails(charlieDb.collection("blocks").where("blockedId", "==", ALICE).get());
 });
 
+test("Post/Story Upload System: song, tag, draw/effect fields, archive isolation, and 24h expiry visibility", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // Alice publishes a permanent Post with Song, Tag People, Location & carousel
+  await assertSucceeds(
+    aliceDb.collection("posts").doc("post_rich").set({
+      authorId: ALICE,
+      authorUsername: "alice_india",
+      authorDisplayName: "Alice",
+      authorAvatarUrl: "",
+      caption: "Goa sunset #goa",
+      mediaUrl: "https://firebasestorage.googleapis.com/v0/b/test/o/p1.jpg?alt=media",
+      mediaUrls: [
+        "https://firebasestorage.googleapis.com/v0/b/test/o/p1.jpg?alt=media",
+        "https://firebasestorage.googleapis.com/v0/b/test/o/p2.jpg?alt=media",
+      ],
+      mediaType: "image",
+      location: "Goa, India",
+      taggedPeople: ["701abhaychauhan"],
+      musicTitle: "Ocean Breeze",
+      musicArtist: "Indie Waves",
+      musicAudioUrl: "https://firebasestorage.googleapis.com/v0/b/test/o/song.mp3?alt=media",
+      hashtags: ["goa"],
+      visibility: "public",
+      likesCount: 0,
+      commentsCount: 0,
+      sharesCount: 0,
+      removed: false,
+      archived: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Bob can read Alice's active public post
+  await assertSucceeds(bobDb.collection("posts").doc("post_rich").get());
+
+  // Alice archives her post (sets archived=true and visibility="followers")
+  await assertSucceeds(
+    aliceDb.collection("posts").doc("post_rich").update({
+      archived: true,
+      visibility: "followers",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  // Bob can NO LONGER read Alice's archived post, Alice still can (Post Archive)
+  await assertFails(bobDb.collection("posts").doc("post_rich").get());
+  await assertSucceeds(aliceDb.collection("posts").doc("post_rich").get());
+
+  // Alice creates a Story with Text color, Sticker, Mention, Music, Effect & Draw strokes
+  await assertSucceeds(
+    aliceDb.collection("stories").doc("story_active").set({
+      authorId: ALICE,
+      authorUsername: "alice_india",
+      authorDisplayName: "Alice",
+      authorAvatarUrl: "",
+      mediaUrl: "https://firebasestorage.googleapis.com/v0/b/test/o/st.jpg?alt=media",
+      mediaType: "image",
+      caption: "Hello India",
+      textColorHex: "#FDE047",
+      stickerText: "✨ Vibe",
+      mention: "701abhaychauhan",
+      effect: "vintage",
+      drawData: "#FFFFFF:0.100,0.200;0.400,0.500",
+      musicTitle: "Morning Chai",
+      musicArtist: "Lofi India",
+      musicAudioUrl: "https://firebasestorage.googleapis.com/v0/b/test/o/chai.mp3?alt=media",
+      audience: "public",
+      reactionsCount: 0,
+      archived: false,
+      expiresAtMs: Date.now() + 86_400_000,
+      createdAt: now,
+    })
+  );
+  await assertSucceeds(bobDb.collection("stories").doc("story_active").get());
+
+  // Alice archives her active story -> Bob blocked, Alice still sees it in Story Archive
+  await assertSucceeds(
+    aliceDb.collection("stories").doc("story_active").update({ archived: true })
+  );
+  await assertFails(bobDb.collection("stories").doc("story_active").get());
+  await assertSucceeds(aliceDb.collection("stories").doc("story_active").get());
+
+  // Expired story (past expiresAtMs): denied for Bob, preserved for Alice's Story Archive!
+  await assertSucceeds(
+    aliceDb.collection("stories").doc("story_expired").set({
+      authorId: ALICE,
+      authorUsername: "alice_india",
+      authorDisplayName: "Alice",
+      authorAvatarUrl: "",
+      mediaUrl: "",
+      mediaType: "text",
+      caption: "Yesterday memory",
+      textColorHex: "#FFFFFF",
+      effect: "mono",
+      audience: "public",
+      reactionsCount: 0,
+      archived: false,
+      expiresAtMs: Date.now() - 60_000,
+      createdAt: now,
+    })
+  );
+  await assertFails(bobDb.collection("stories").doc("story_expired").get());
+  await assertSucceeds(aliceDb.collection("stories").doc("story_expired").get());
+
+  // Bob cannot archive or delete Alice's story
+  await assertFails(bobDb.collection("stories").doc("story_expired").update({ archived: true }));
+  await assertFails(bobDb.collection("stories").doc("story_expired").delete());
+});
+
+

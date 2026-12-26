@@ -65,11 +65,16 @@ data class Post(
     val location: String = "",
     val mediaType: String = "image",
     val hashtags: List<String> = emptyList(),
+    val taggedPeople: List<String> = emptyList(),
+    val musicTitle: String = "",
+    val musicArtist: String = "",
+    val musicAudioUrl: String = "",
     val visibility: String = "public",
     val likesCount: Long = 0L,
     val commentsCount: Long = 0L,
     val sharesCount: Long = 0L,
     val removed: Boolean = false,
+    val archived: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -139,13 +144,18 @@ data class Story(
     val mediaUrl: String = "",
     val mediaType: String = "image",
     val caption: String = "",
+    val textColorHex: String = "#FFFFFF",
     val stickerText: String = "",
+    val mention: String = "",
+    val effect: String = "none",
+    val drawData: String = "",
     val musicTitle: String = "",
     val musicArtist: String = "",
     val musicAudioUrl: String = "",
     val audience: String = "public",
     val reactionsCount: Long = 0L,
     val expiresAtMs: Long = 0L,
+    val archived: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 

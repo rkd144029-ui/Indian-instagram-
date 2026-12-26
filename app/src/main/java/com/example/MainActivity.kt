@@ -109,6 +109,7 @@ import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.ProfileSetupScreen
 import com.example.ui.screens.ReelEditorFlow
 import com.example.ui.screens.ReelsScreen
+import com.example.ui.screens.StoryComposerSheet
 import com.example.ui.screens.formatIndianNumber
 import com.example.ui.theme.AppThemeMode
 import com.example.ui.theme.IndianInstagramTheme
@@ -249,6 +250,7 @@ private fun AuthenticatedAppShell(
     val postsState by vm.postsState.collectAsStateWithLifecycle()
     val reelsState by vm.reelsState.collectAsStateWithLifecycle()
     val storiesState by vm.storiesState.collectAsStateWithLifecycle()
+    val myStoriesState by vm.myStoriesState.collectAsStateWithLifecycle()
     val hashtagsState by vm.hashtagsState.collectAsStateWithLifecycle()
     val followingIds by vm.followingIds.collectAsStateWithLifecycle()
     val blockedIds by vm.blockedIds.collectAsStateWithLifecycle()
@@ -348,6 +350,7 @@ private fun AuthenticatedAppShell(
                 var activeChatPeerId by remember { mutableStateOf<String?>(null) }
                 var reelsFullScreen by remember { mutableStateOf(false) }
                 var showComposer by remember { mutableStateOf(false) }
+                var showStoryComposer by remember { mutableStateOf(false) }
                 var composerTab by remember { mutableIntStateOf(0) }
                 var showReelEditor by remember { mutableStateOf(false) }
                 var selectedReelId by remember { mutableStateOf<String?>(null) }
@@ -568,18 +571,32 @@ private fun AuthenticatedAppShell(
                                                 vm.observeUserReels(peer.userId, includePrivate = peer.userId == myProfile.userId)
                                             }.collectAsStateWithLifecycle(initialValue = emptyList())
                                             val peerTagged = allPosts.filter {
-                                                it.caption.contains("@${peer.username}", ignoreCase = true)
+                                                it.taggedPeople.any { t -> t.equals(peer.username, ignoreCase = true) } ||
+                                                    it.caption.contains("@${peer.username}", ignoreCase = true)
                                             }
-                                            val peerHighlights = allStories.filter { it.authorId == peer.userId }
+                                            val nowMs = System.currentTimeMillis()
+                                            val peerHighlights = allStories.filter {
+                                                it.authorId == peer.userId && it.expiresAtMs > nowMs && !it.archived
+                                            }
+                                            val isPeerMe = peer.userId == myProfile.userId
+                                            val peerMyAllStories = (myStoriesState as? UiState.Success)?.data ?: emptyList()
+                                            val peerArchivedStories = if (isPeerMe) {
+                                                peerMyAllStories.filter { it.expiresAtMs <= nowMs || it.archived }
+                                            } else emptyList()
                                             ProfileScreen(
                                                 profile = peer,
-                                                isOwnProfile = peer.userId == myProfile.userId,
+                                                isOwnProfile = isPeerMe,
                                                 myPrivate = null,
                                                 posts = peerPosts,
                                                 reels = peerReels,
                                                 savedPosts = emptyList(),
                                                 taggedPosts = peerTagged,
                                                 highlights = peerHighlights,
+                                                activeStories = peerHighlights,
+                                                archivedStories = peerArchivedStories,
+                                                currentUserId = myProfile.userId,
+                                                likedKeys = likedKeys,
+                                                savedPostIds = savedPostIds,
                                                 isFollowing = peer.userId in followingIds,
                                                 isBlocked = peer.userId in blockedIds,
                                                 isAdmin = false,
@@ -587,10 +604,23 @@ private fun AuthenticatedAppShell(
                                                 currentLanguage = language,
                                                 showBackButton = true,
                                                 onBack = { viewingPeerId = null },
+                                                onOpenCreatePost = { showCreateMenu = true },
+                                                onOpenCreateStory = { showStoryComposer = true },
                                                 onOpenReels = { selectedReelId = null; viewingPeerId = null; selectedTab = MainTab.REELS },
                                                 onOpenReel = { rid -> selectedReelId = rid; viewingPeerId = null; selectedTab = MainTab.REELS },
                                                 onEditReel = { r -> editingReel = r },
                                                 onDeleteReel = vm::deleteReel,
+                                                onLikePost = { p -> vm.toggleLike("post", p.id, p.authorId) },
+                                                onSavePost = vm::toggleSavePost,
+                                                onCommentPost = { p -> commentTarget = CommentTarget("post", p.id, p.authorId) },
+                                                onSharePost = { p -> vm.shareItem("post", p.id) },
+                                                onArchivePost = { id -> vm.setPostArchived(id, true) },
+                                                onRestorePost = { id -> vm.setPostArchived(id, false) },
+                                                onDeletePost = vm::deletePost,
+                                                onReactStory = { s -> vm.toggleLike("story", s.id, s.authorId) },
+                                                onArchiveStory = { id -> vm.setStoryArchived(id, true) },
+                                                onRestoreStory = { id -> vm.setStoryArchived(id, false) },
+                                                onDeleteStory = vm::deleteStory,
                                                 onToggleFollow = { vm.toggleFollow(peer.userId) },
                                                 onToggleBlock = { vm.toggleBlock(peer.userId) },
                                                 onMessageClick = {
@@ -620,6 +650,7 @@ private fun AuthenticatedAppShell(
                                         MainTab.HOME -> HomeFeedScreen(
                                             myProfile = myProfile,
                                             postsState = postsState,
+                                            reelsState = reelsState,
                                             storiesState = storiesState,
                                             followingIds = followingIds,
                                             blockedIds = allHiddenBlockedIds,
@@ -627,11 +658,15 @@ private fun AuthenticatedAppShell(
                                             savedPostIds = savedPostIds,
                                             unreadNotifications = unreadCount,
                                             onOpenNotifications = { showNotifications = true },
-                                            onOpenCreateStory = { showCreateMenu = true },
+                                            onOpenCreateStory = { showStoryComposer = true },
                                             onOpenCreatePost = { showCreateMenu = true },
                                             onOpenProfile = { uid ->
                                                 if (uid == myProfile.userId) selectedTab = MainTab.PROFILE
                                                 else viewingPeerId = uid
+                                            },
+                                            onOpenReel = { rid ->
+                                                selectedReelId = rid
+                                                selectedTab = MainTab.REELS
                                             },
                                             onOpenComments = { post ->
                                                 commentTarget = CommentTarget("post", post.id, post.authorId)
@@ -641,9 +676,11 @@ private fun AuthenticatedAppShell(
                                             onToggleSavePost = vm::toggleSavePost,
                                             onToggleFollowUser = vm::toggleFollow,
                                             onSharePost = { post -> vm.shareItem("post", post.id) },
+                                            onArchivePost = { id -> vm.setPostArchived(id, true) },
                                             onDeletePost = vm::deletePost,
                                             onBlockUser = vm::toggleBlock,
                                             onReactStory = { s -> vm.toggleLike("story", s.id, s.authorId) },
+                                            onArchiveStory = { id -> vm.setStoryArchived(id, true) },
                                             onDeleteStory = vm::deleteStory,
                                             onRecordValidView = { post -> vm.recordValidView("post", post.id, post.authorId) },
                                             onlineUserIds = onlineUserIds
@@ -766,16 +803,27 @@ private fun AuthenticatedAppShell(
                                             )
                                         }
                                         MainTab.PROFILE -> {
-                                            val myPosts by remember(myProfile.userId) { vm.observeUserPosts(myProfile.userId) }
-                                                .collectAsStateWithLifecycle(initialValue = emptyList())
+                                            val allMyPosts by remember(myProfile.userId) {
+                                                vm.observeUserPosts(myProfile.userId, includeArchived = true)
+                                            }.collectAsStateWithLifecycle(initialValue = emptyList())
+                                            val myPosts = remember(allMyPosts) { allMyPosts.filter { !it.archived } }
+                                            val myArchivedPosts = remember(allMyPosts) { allMyPosts.filter { it.archived } }
                                             val myReels by remember(myProfile.userId) {
                                                 vm.observeUserReels(myProfile.userId, includePrivate = true)
                                             }.collectAsStateWithLifecycle(initialValue = emptyList())
                                             val saved = allPosts.filter { it.id in savedPostIds }
                                             val myTagged = allPosts.filter {
-                                                it.caption.contains("@${myProfile.username}", ignoreCase = true)
+                                                it.taggedPeople.any { t -> t.equals(myProfile.username, ignoreCase = true) } ||
+                                                    it.caption.contains("@${myProfile.username}", ignoreCase = true)
                                             }
-                                            val myHighlights = allStories.filter { it.authorId == myProfile.userId }
+                                            val nowMs = System.currentTimeMillis()
+                                            val myAllStories = (myStoriesState as? UiState.Success)?.data ?: emptyList()
+                                            val myActiveStories = remember(myAllStories, nowMs) {
+                                                myAllStories.filter { it.expiresAtMs > nowMs && !it.archived }
+                                            }
+                                            val myArchivedStories = remember(myAllStories, nowMs) {
+                                                myAllStories.filter { it.expiresAtMs <= nowMs || it.archived }
+                                            }
                                             val myPriv = (myPrivateState as? UiState.Success)?.data
                                             ProfileScreen(
                                                 profile = myProfile,
@@ -785,18 +833,35 @@ private fun AuthenticatedAppShell(
                                                 reels = myReels,
                                                 savedPosts = saved,
                                                 taggedPosts = myTagged,
-                                                highlights = myHighlights,
+                                                highlights = myActiveStories,
+                                                activeStories = myActiveStories,
+                                                archivedStories = myArchivedStories,
+                                                archivedPosts = myArchivedPosts,
+                                                currentUserId = myProfile.userId,
+                                                likedKeys = likedKeys,
+                                                savedPostIds = savedPostIds,
                                                 isFollowing = false,
                                                 isBlocked = false,
                                                 isAdmin = isAdmin,
                                                 currentTheme = themeMode,
                                                 currentLanguage = language,
                                                 onOpenCreatePost = { showCreateMenu = true },
-                                                onOpenCreateStory = { composerTab = 2; showComposer = true },
+                                                onOpenCreateStory = { showStoryComposer = true },
                                                 onOpenReels = { selectedReelId = null; selectedTab = MainTab.REELS },
                                                 onOpenReel = { rid -> selectedReelId = rid; selectedTab = MainTab.REELS },
                                                 onEditReel = { r -> editingReel = r },
                                                 onDeleteReel = vm::deleteReel,
+                                                onLikePost = { p -> vm.toggleLike("post", p.id, p.authorId) },
+                                                onSavePost = vm::toggleSavePost,
+                                                onCommentPost = { p -> commentTarget = CommentTarget("post", p.id, p.authorId) },
+                                                onSharePost = { p -> vm.shareItem("post", p.id) },
+                                                onArchivePost = { id -> vm.setPostArchived(id, true) },
+                                                onRestorePost = { id -> vm.setPostArchived(id, false) },
+                                                onDeletePost = vm::deletePost,
+                                                onReactStory = { s -> vm.toggleLike("story", s.id, s.authorId) },
+                                                onArchiveStory = { id -> vm.setStoryArchived(id, true) },
+                                                onRestoreStory = { id -> vm.setStoryArchived(id, false) },
+                                                onDeleteStory = vm::deleteStory,
                                                 onToggleFollow = {},
                                                 onToggleBlock = {},
                                                 onMessageClick = {},
@@ -827,7 +892,7 @@ private fun AuthenticatedAppShell(
                         onDismiss = { showCreateMenu = false },
                         onSelectReel = { showReelEditor = true },
                         onSelectPost = { composerTab = 0; showComposer = true },
-                        onSelectStory = { composerTab = 2; showComposer = true },
+                        onSelectStory = { showStoryComposer = true },
                         onSelectLive = { showLiveSetup = true }
                     )
                 }
@@ -867,13 +932,59 @@ private fun AuthenticatedAppShell(
                     )
                 }
 
+                if (showStoryComposer) {
+                    StoryComposerSheet(
+                        onDismiss = { showStoryComposer = false },
+                        onPublishStory = { caption, mediaUrl, audience, mediaType, sticker, musicTitle, musicArtist, musicUrl, mention, effect, drawData, textColorHex ->
+                            vm.createStory(
+                                caption = caption,
+                                mediaUrl = mediaUrl,
+                                audience = audience,
+                                mediaType = mediaType,
+                                stickerText = sticker,
+                                musicTitle = musicTitle,
+                                musicArtist = musicArtist,
+                                musicAudioUrl = musicUrl,
+                                mention = mention,
+                                effect = effect,
+                                drawData = drawData,
+                                textColorHex = textColorHex
+                            )
+                        }
+                    )
+                }
+
                 if (showComposer) {
                     CreateContentSheet(
                         initialTab = composerTab,
                         onDismiss = { showComposer = false },
-                        onPublishPost = vm::createPost,
+                        onPublishPost = { caption, mediaUrl, tags, visibility, mediaUrls, location, taggedPeople, musicTitle, musicArtist, musicUrl ->
+                            vm.createPost(
+                                caption = caption,
+                                mediaUrl = mediaUrl,
+                                hashtags = tags,
+                                visibility = visibility,
+                                mediaUrls = mediaUrls,
+                                location = location,
+                                taggedPeople = taggedPeople,
+                                musicTitle = musicTitle,
+                                musicArtist = musicArtist,
+                                musicAudioUrl = musicUrl
+                            )
+                        },
                         onPublishReel = vm::createReel,
-                        onPublishStory = vm::createStory
+                        onPublishStory = { caption, mediaUrl, audience, mediaType, sticker, musicTitle, musicArtist, musicUrl ->
+                            vm.createStory(
+                                caption = caption,
+                                mediaUrl = mediaUrl,
+                                audience = audience,
+                                mediaType = mediaType,
+                                stickerText = sticker,
+                                musicTitle = musicTitle,
+                                musicArtist = musicArtist,
+                                musicAudioUrl = musicUrl
+                            )
+                        }
                     )
                 }
 

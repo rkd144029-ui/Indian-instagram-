@@ -93,7 +93,18 @@ import java.util.Locale
 fun CreateContentSheet(
     initialTab: Int = 0,
     onDismiss: () -> Unit,
-    onPublishPost: (caption: String, mediaUrl: String, hashtags: String, visibility: String, mediaUrls: List<String>, location: String) -> Unit,
+    onPublishPost: (
+        caption: String,
+        mediaUrl: String,
+        hashtags: String,
+        visibility: String,
+        mediaUrls: List<String>,
+        location: String,
+        taggedPeople: String,
+        musicTitle: String,
+        musicArtist: String,
+        musicAudioUrl: String
+    ) -> Unit,
     onPublishReel: (caption: String, videoUrl: String, thumbUrl: String, hashtags: String) -> Unit,
     onPublishStory: (caption: String, mediaUrl: String, audience: String, mediaType: String, stickerText: String, musicTitle: String, musicArtist: String, musicAudioUrl: String) -> Unit
 ) {
@@ -108,6 +119,7 @@ fun CreateContentSheet(
     var videoUrl by remember { mutableStateOf("") }
     var hashtags by remember { mutableStateOf("") }
     var location by remember { mutableStateOf("") }
+    var taggedPeople by remember { mutableStateOf("") }
     var stickerText by remember { mutableStateOf("") }
     var musicTitle by remember { mutableStateOf("") }
     var musicArtist by remember { mutableStateOf("") }
@@ -240,7 +252,7 @@ fun CreateContentSheet(
                 }
                 multiUploadLabel = ""
                 if (!failed && uploadedUrls.isNotEmpty()) {
-                    onPublishPost(caption, uploadedUrls.first(), hashtags, visibility, uploadedUrls, location)
+                    onPublishPost(caption, uploadedUrls.first(), hashtags, visibility, uploadedUrls, location, taggedPeople, musicTitle, musicArtist, musicAudioUrl)
                     onDismiss()
                 }
             }
@@ -251,7 +263,7 @@ fun CreateContentSheet(
             when (tab) {
                 1 -> onPublishReel(caption, videoUrl, mediaUrl, hashtags)
                 2 -> onPublishStory(caption, mediaUrl, visibility, if (mediaUrl.lowercase().contains(".mp4")) "video" else "", stickerText, musicTitle, musicArtist, musicAudioUrl)
-                else -> onPublishPost(caption, mediaUrl, hashtags, visibility, emptyList(), location)
+                else -> onPublishPost(caption, mediaUrl, hashtags, visibility, emptyList(), location, taggedPeople, musicTitle, musicArtist, musicAudioUrl)
             }
             onDismiss()
             return
@@ -275,7 +287,7 @@ fun CreateContentSheet(
                     when (tab) {
                         1 -> onPublishReel(caption, uploadedUrl, mediaUrl, hashtags)
                         2 -> onPublishStory(caption, uploadedUrl, visibility, if (selectedIsVideo) "video" else "image", stickerText, musicTitle, musicArtist, musicAudioUrl)
-                        else -> onPublishPost(caption, uploadedUrl, hashtags, visibility, listOf(uploadedUrl), location)
+                        else -> onPublishPost(caption, uploadedUrl, hashtags, visibility, listOf(uploadedUrl), location, taggedPeople, musicTitle, musicArtist, musicAudioUrl)
                     }
                     onDismiss()
                 }
@@ -751,6 +763,57 @@ fun CreateContentSheet(
                     enabled = !isUploading,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth().testTag("composer_location_input")
+                )
+                OutlinedTextField(
+                    value = taggedPeople,
+                    onValueChange = { taggedPeople = it.take(200) },
+                    label = { Text("Tag People (@username, comma separated)") },
+                    singleLine = true,
+                    enabled = !isUploading,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("composer_tag_people_input")
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = musicTitle,
+                        onValueChange = { musicTitle = it.take(80) },
+                        label = { Text("Add Song Name") },
+                        leadingIcon = { Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = ChatPurple) },
+                        singleLine = true,
+                        enabled = !isUploading,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f).testTag("post_music_title_input")
+                    )
+                    OutlinedTextField(
+                        value = musicArtist,
+                        onValueChange = { musicArtist = it.take(80) },
+                        label = { Text("Artist") },
+                        singleLine = true,
+                        enabled = !isUploading,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(0.85f)
+                    )
+                }
+                OutlinedButton(
+                    onClick = { audioPicker.launch("audio/*") },
+                    enabled = !isUploading && !audioUploading,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("post_pick_audio_button")
+                ) {
+                    Icon(Icons.Rounded.AudioFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        when {
+                            audioUploading -> "Uploading song clip…"
+                            musicAudioUrl.isNotBlank() -> "Song Clip Attached ✓"
+                            else -> "Upload Song Clip (MP3/M4A)"
+                        }
+                    )
+                }
+                Text(
+                    "Post हमेशा आपकी Profile पर रहेगा जब तक आप Delete या Archive न करें।",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF6B7280)
                 )
             }
 
