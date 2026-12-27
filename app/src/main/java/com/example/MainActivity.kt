@@ -379,6 +379,9 @@ private fun AuthenticatedAppShell(
                 val onlineUserIds = remember(allProfiles) {
                     allProfiles.filter { it.onlineNow && it.showActivityStatus }.map { it.userId }.toSet()
                 }
+                val privateAccountUserIds = remember(allProfiles) {
+                    allProfiles.filter { it.privateAccount }.map { it.userId }.toSet()
+                }
                 val allPosts = (postsState as? UiState.Success)?.data ?: emptyList()
                 val allReels = (reelsState as? UiState.Success)?.data ?: emptyList()
                 val allStories = (storiesState as? UiState.Success)?.data ?: emptyList()
@@ -621,6 +624,21 @@ private fun AuthenticatedAppShell(
                                                 onArchiveStory = { id -> vm.setStoryArchived(id, true) },
                                                 onRestoreStory = { id -> vm.setStoryArchived(id, false) },
                                                 onDeleteStory = vm::deleteStory,
+                                                onRecordStoryView = vm::recordStoryView,
+                                                observeStoryViews = vm::observeStoryViews,
+                                                profilesById = profilesById,
+                                                followingIds = followingIds,
+                                                observeFollowers = vm::observeFollowers,
+                                                observeFollowingForUser = vm::observeFollowingForUser,
+                                                onOpenProfile = { uid ->
+                                                    if (uid == myProfile.userId) {
+                                                        viewingPeerId = null
+                                                        selectedTab = MainTab.PROFILE
+                                                    } else {
+                                                        viewingPeerId = uid
+                                                    }
+                                                },
+                                                onToggleFollowUser = vm::toggleFollow,
                                                 onToggleFollow = { vm.toggleFollow(peer.userId) },
                                                 onToggleBlock = { vm.toggleBlock(peer.userId) },
                                                 onMessageClick = {
@@ -654,6 +672,7 @@ private fun AuthenticatedAppShell(
                                             storiesState = storiesState,
                                             followingIds = followingIds,
                                             blockedIds = allHiddenBlockedIds,
+                                            privateAccountUserIds = privateAccountUserIds,
                                             likedKeys = likedKeys,
                                             savedPostIds = savedPostIds,
                                             unreadNotifications = unreadCount,
@@ -682,6 +701,8 @@ private fun AuthenticatedAppShell(
                                             onReactStory = { s -> vm.toggleLike("story", s.id, s.authorId) },
                                             onArchiveStory = { id -> vm.setStoryArchived(id, true) },
                                             onDeleteStory = vm::deleteStory,
+                                            onRecordStoryView = vm::recordStoryView,
+                                            observeStoryViews = vm::observeStoryViews,
                                             onRecordValidView = { post -> vm.recordValidView("post", post.id, post.authorId) },
                                             onlineUserIds = onlineUserIds
                                         )
@@ -862,6 +883,17 @@ private fun AuthenticatedAppShell(
                                                 onArchiveStory = { id -> vm.setStoryArchived(id, true) },
                                                 onRestoreStory = { id -> vm.setStoryArchived(id, false) },
                                                 onDeleteStory = vm::deleteStory,
+                                                onRecordStoryView = vm::recordStoryView,
+                                                observeStoryViews = vm::observeStoryViews,
+                                                profilesById = profilesById,
+                                                followingIds = followingIds,
+                                                observeFollowers = vm::observeFollowers,
+                                                observeFollowingForUser = vm::observeFollowingForUser,
+                                                onOpenProfile = { uid ->
+                                                    if (uid == myProfile.userId) selectedTab = MainTab.PROFILE
+                                                    else viewingPeerId = uid
+                                                },
+                                                onToggleFollowUser = vm::toggleFollow,
                                                 onToggleFollow = {},
                                                 onToggleBlock = {},
                                                 onMessageClick = {},
@@ -950,7 +982,8 @@ private fun AuthenticatedAppShell(
                                 drawData = drawData,
                                 textColorHex = textColorHex
                             )
-                        }
+                        },
+                        onPublishStoryAwait = vm::createStoryAwait
                     )
                 }
 
@@ -983,6 +1016,20 @@ private fun AuthenticatedAppShell(
                                 musicTitle = musicTitle,
                                 musicArtist = musicArtist,
                                 musicAudioUrl = musicUrl
+                            )
+                        },
+                        onPublishPostAwait = vm::createPostAwait,
+                        onPublishStoryAwait = { caption, mediaUrl, audience, mediaType, sticker, musicTitle, musicArtist, musicUrl, clientStoryId ->
+                            vm.createStoryAwait(
+                                caption = caption,
+                                mediaUrl = mediaUrl,
+                                audience = audience,
+                                mediaType = mediaType,
+                                stickerText = sticker,
+                                musicTitle = musicTitle,
+                                musicArtist = musicArtist,
+                                musicAudioUrl = musicUrl,
+                                clientStoryId = clientStoryId
                             )
                         }
                     )

@@ -162,6 +162,17 @@ service cloud.firestore {
              isValidTimestamp(data.createdAt);
     }
 
+    function isValidStoryView(data) {
+      return data.storyId is string && isValidId(data.storyId) &&
+             data.storyAuthorId is string && data.storyAuthorId.size() >= 1 && data.storyAuthorId.size() <= 128 &&
+             data.viewerId is string && data.viewerId.size() >= 1 && data.viewerId.size() <= 128 &&
+             data.viewerId != data.storyAuthorId &&
+             data.viewerUsername is string && data.viewerUsername.size() >= 1 && data.viewerUsername.size() <= 30 &&
+             (!('viewerDisplayName' in data) || (data.viewerDisplayName is string && data.viewerDisplayName.size() <= 60)) &&
+             (!('viewerAvatarUrl' in data) || isValidUrl(data.viewerAvatarUrl)) &&
+             isValidTimestamp(data.viewedAt);
+    }
+
     function isValidComment(data) {
       return data.targetType in ['post', 'reel'] &&
              data.targetId is string && isValidId(data.targetId) &&
@@ -513,6 +524,21 @@ service cloud.firestore {
                        (existing().authorId == request.auth.uid || isAdmin());
     }
 
+    // ---- Real Story Views & Owner-Only Viewer List (zero fake/self-views) ----
+    match /storyViews/{viewId} {
+      allow get: if isSignedIn() && isValidId(viewId) &&
+                    (existing().storyAuthorId == request.auth.uid || existing().viewerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() &&
+                     (resource.data.storyAuthorId == request.auth.uid || resource.data.viewerId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidId(viewId) && isValidStoryView(incoming()) &&
+                       incoming().viewerId == request.auth.uid &&
+                       viewId == incoming().storyId + '_' + request.auth.uid &&
+                       incoming().keys().hasAll(['storyId', 'storyAuthorId', 'viewerId', 'viewerUsername', 'viewedAt']) &&
+                       incoming().keys().hasOnly(['storyId', 'storyAuthorId', 'viewerId', 'viewerUsername', 'viewerDisplayName', 'viewerAvatarUrl', 'viewedAt']);
+      allow update: if false;
+      allow delete: if isAdmin() || (isSignedIn() && existing().storyAuthorId == request.auth.uid);
+    }
+
     // ---- Instagram-Style Notes (24h Expiring, One Active Note Per User) ----
     match /notes/{userId} {
       allow get: if isSignedIn() && isValidId(userId);
@@ -559,13 +585,13 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(likeId) && existing().userId == request.auth.uid;
     }
 
-    // ---- Follows ----
+    // ---- Follows (deterministic ID followerId_followingId prevents duplicates) ----
     match /follows/{followId} {
       allow get: if isSignedIn() && isValidId(followId);
-      allow list: if isSignedIn() &&
-                     (resource.data.followerId == request.auth.uid || resource.data.followingId == request.auth.uid);
+      allow list: if isSignedIn();
       allow create: if isSignedIn() && isValidId(followId) && isValidFollow(incoming()) &&
                        incoming().followerId == request.auth.uid &&
+                       followId == incoming().followerId + '_' + incoming().followingId &&
                        incoming().keys().hasAll(['followerId', 'followingId', 'createdAt']) &&
                        incoming().keys().hasOnly(['followerId', 'followingId', 'createdAt']);
       allow update: if false;

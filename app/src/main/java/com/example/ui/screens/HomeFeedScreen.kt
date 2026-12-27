@@ -104,6 +104,7 @@ import com.example.data.local.SeenStoriesStore
 import com.example.data.model.Post
 import com.example.data.model.Reel
 import com.example.data.model.Story
+import com.example.data.model.StoryView
 import com.example.data.model.UiState
 import com.example.data.model.UserProfile
 import com.example.ui.components.StoryCircleAvatar
@@ -118,6 +119,21 @@ import com.example.ui.theme.StoryPink
 import com.example.ui.theme.StoryPurple
 import com.example.ui.theme.StoryYellow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+
+fun isAuthorVisibleToViewer(
+    authorId: String,
+    viewerId: String,
+    followingIds: Set<String>,
+    privateAccountUserIds: Set<String>,
+    blockedIds: Set<String>
+): Boolean {
+    if (authorId in blockedIds) return false
+    if (authorId == viewerId) return true
+    if (authorId in privateAccountUserIds && authorId !in followingIds) return false
+    return true
+}
 
 @Composable
 fun HomeFeedScreen(
@@ -127,6 +143,7 @@ fun HomeFeedScreen(
     storiesState: UiState<List<Story>>,
     followingIds: Set<String>,
     blockedIds: Set<String>,
+    privateAccountUserIds: Set<String> = emptySet(),
     likedKeys: Set<String>,
     savedPostIds: Set<String>,
     unreadNotifications: Int,
@@ -147,6 +164,8 @@ fun HomeFeedScreen(
     onReactStory: (Story) -> Unit,
     onArchiveStory: (String) -> Unit = {},
     onDeleteStory: (String) -> Unit,
+    onRecordStoryView: (Story) -> Unit = {},
+    observeStoryViews: (storyId: String, storyAuthorId: String) -> Flow<List<StoryView>> = { _, _ -> emptyFlow() },
     onRecordValidView: (Post) -> Unit = {},
     onlineUserIds: Set<String> = emptySet()
 ) {
@@ -160,12 +179,23 @@ fun HomeFeedScreen(
 
     val seenStore = remember(context) { SeenStoriesStore(context) }
     var seenStoryIds by remember(myProfile.userId) { mutableStateOf(seenStore.loadSeenIds(myProfile.userId)) }
+    var snapshotSeenIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var feedFilter by remember { mutableStateOf("global") }
     var activeStoryStack by remember { mutableStateOf<List<Story>?>(null) }
 
-    val now = System.currentTimeMillis()
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(60_000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
     val activeStories = ((storiesState as? UiState.Success)?.data ?: emptyList())
-        .filter { it.authorId !in blockedIds && it.expiresAtMs > now && !it.archived }
+        .filter {
+            it.expiresAtMs > nowMs &&
+                !it.archived &&
+                isAuthorVisibleToViewer(it.authorId, myProfile.userId, followingIds, privateAccountUserIds, blockedIds)
+        }
 
     val myActiveStories = remember(activeStories, myProfile.userId) {
         activeStories.filter { it.authorId == myProfile.userId }
@@ -179,18 +209,29 @@ fun HomeFeedScreen(
         }
     }
 
-    // Group other users' active stories into 1 circular bubble per user; unseen users sorted first
-    val otherStoryGroups = remember(activeStories, myProfile.userId, seenStoryIds) {
+    // Group other users' active stories into 1 circular bubble per user;
+    // prioritize followed users first, then unseen stories first!
+    val otherStoryGroups = remember(activeStories, myProfile.userId, seenStoryIds, followingIds) {
         activeStories
             .filter { it.authorId != myProfile.userId }
             .groupBy { it.authorId }
             .values
             .map { stack -> stack.sortedBy { it.createdAt?.toDate()?.time ?: 0L } }
-            .sortedBy { stack -> if (stack.any { it.id !in seenStoryIds }) 0 else 1 }
+            .sortedWith(
+                compareBy<List<Story>>(
+                    { stack -> if (stack.first().authorId in followingIds) 0 else 1 },
+                    { stack -> if (stack.any { it.id !in seenStoryIds }) 0 else 1 },
+                    { stack -> -(stack.last().createdAt?.toDate()?.time ?: 0L) }
+                )
+            )
     }
 
     val visibleReels = ((reelsState as? UiState.Success)?.data ?: emptyList())
-        .filter { !it.removed && it.authorId !in blockedIds && (feedFilter == "global" || it.authorId in followingIds || it.authorId == myProfile.userId) }
+        .filter {
+            !it.removed &&
+                isAuthorVisibleToViewer(it.authorId, myProfile.userId, followingIds, privateAccountUserIds, blockedIds) &&
+                (feedFilter == "global" || it.authorId in followingIds || it.authorId == myProfile.userId)
+        }
         .take(10)
 
     Column(
@@ -296,6 +337,7 @@ fun HomeFeedScreen(
                                         .width(76.dp)
                                         .clickable {
                                             if (myActiveStories.isNotEmpty()) {
+                                                snapshotSeenIds = seenStoryIds
                                                 activeStoryStack = myActiveStories
                                             } else {
                                                 onOpenCreateStory()
@@ -331,7 +373,11 @@ fun HomeFeedScreen(
                                     }
                                     Spacer(Modifier.height(6.dp))
                                     Text(
-                                        text = if (myActiveStories.isNotEmpty()) "Your Story" else strings.addStory,
+                                        text = when {
+                                            myActiveStories.isEmpty() -> strings.addStory
+                                            myRingState == StoryRingState.SEEN -> "Viewed ✓"
+                                            else -> "Your Story"
+                                        },
                                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
                                         color = if (myRingState == StoryRingState.UNSEEN) onBg else mutedColor,
                                         maxLines = 1,
@@ -348,7 +394,10 @@ fun HomeFeedScreen(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     modifier = Modifier
                                         .width(76.dp)
-                                        .clickable { activeStoryStack = stack }
+                                        .clickable {
+                                            snapshotSeenIds = seenStoryIds
+                                            activeStoryStack = stack
+                                        }
                                         .testTag("story_circle_${latest.authorUsername}")
                                 ) {
                                     Box(contentAlignment = Alignment.BottomEnd) {
@@ -448,7 +497,7 @@ fun HomeFeedScreen(
                         val visiblePosts = postsState.data.filter { post ->
                             !post.archived &&
                                 !post.removed &&
-                                post.authorId !in blockedIds &&
+                                isAuthorVisibleToViewer(post.authorId, myProfile.userId, followingIds, privateAccountUserIds, blockedIds) &&
                                 (feedFilter == "global" || post.authorId in followingIds || post.authorId == myProfile.userId)
                         }
                         if (visiblePosts.isEmpty() && visibleReels.isEmpty()) {
@@ -524,9 +573,12 @@ fun HomeFeedScreen(
             stories = stack,
             currentUserId = myProfile.userId,
             likedKeys = likedKeys,
+            previouslySeenIds = snapshotSeenIds,
             onMarkSeen = { id ->
                 seenStoryIds = seenStore.markSeen(myProfile.userId, id)
             },
+            onRecordStoryView = onRecordStoryView,
+            observeStoryViews = observeStoryViews,
             onDismiss = { activeStoryStack = null },
             onReact = onReactStory,
             onArchive = { s ->
@@ -581,8 +633,16 @@ private fun HomeReelsShelf(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(Brush.verticalGradient(listOf(StoryPurple, StoryPink)))
-                        )
+                                .background(Brush.verticalGradient(listOf(StoryPurple, StoryPink))),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = "Reel video",
+                                tint = Color.White.copy(alpha = 0.9f),
+                                modifier = Modifier.size(38.dp)
+                            )
+                        }
                     }
                     Row(
                         modifier = Modifier

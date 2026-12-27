@@ -66,7 +66,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -90,19 +92,24 @@ import coil.compose.AsyncImage
 import com.example.core.i18n.AppLanguage
 import com.example.core.i18n.LocalAppStrings
 import com.example.data.local.SeenStoriesStore
+import com.example.data.model.FollowRecord
 import com.example.data.model.Post
 import com.example.data.model.Reel
 import com.example.data.model.Story
+import com.example.data.model.StoryView
 import com.example.data.model.UserPrivate
 import com.example.data.model.UserProfile
 import com.example.data.storage.StorageRepository
 import com.example.data.storage.UploadProgressState
+import com.example.ui.components.FollowListSheet
 import com.example.ui.components.ProfileHighlightsSection
 import com.example.ui.components.StoryCircleAvatar
 import com.example.ui.components.StoryRingState
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.VerifiedBadge
 import com.example.ui.components.formatCompactCount
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import com.example.ui.theme.AppThemeMode
 import com.example.ui.theme.ChatBlue
@@ -165,6 +172,14 @@ fun ProfileScreen(
     onArchiveStory: (String) -> Unit = {},
     onRestoreStory: (String) -> Unit = {},
     onDeleteStory: (String) -> Unit = {},
+    onRecordStoryView: (Story) -> Unit = {},
+    observeStoryViews: (storyId: String, storyAuthorId: String) -> Flow<List<StoryView>> = { _, _ -> emptyFlow() },
+    profilesById: Map<String, UserProfile> = emptyMap(),
+    followingIds: Set<String> = emptySet(),
+    observeFollowers: (String) -> Flow<List<FollowRecord>> = { emptyFlow() },
+    observeFollowingForUser: (String) -> Flow<List<FollowRecord>> = { emptyFlow() },
+    onOpenProfile: (String) -> Unit = {},
+    onToggleFollowUser: (String) -> Unit = {},
     onToggleFollow: () -> Unit,
     onToggleBlock: () -> Unit,
     onMessageClick: () -> Unit,
@@ -206,12 +221,22 @@ fun ProfileScreen(
     var menuOpen by remember { mutableStateOf(false) }
     var storyViewerStack by remember { mutableStateOf<List<Story>?>(null) }
     var selectedPost by remember { mutableStateOf<Post?>(null) }
+    var followListTab by remember { mutableStateOf<Int?>(null) }
 
     val seenStore = remember(context) { SeenStoriesStore(context) }
     var seenStoryIds by remember(currentUserId) { mutableStateOf(seenStore.loadSeenIds(currentUserId)) }
-    val now = System.currentTimeMillis()
-    val liveStories = remember(activeStories, now) {
-        activeStories.filter { it.expiresAtMs > now && !it.archived }
+    var snapshotSeenIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(60_000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
+    val isPrivateLocked = profile.privateAccount && !isOwnProfile && !isFollowing
+    val liveStories = remember(activeStories, nowMs, isPrivateLocked) {
+        if (isPrivateLocked) emptyList()
+        else activeStories.filter { it.expiresAtMs > nowMs && !it.archived }
             .sortedBy { it.createdAt?.toDate()?.time ?: 0L }
     }
     val profileRingState = remember(liveStories, seenStoryIds) {
@@ -221,6 +246,7 @@ fun ProfileScreen(
             else -> StoryRingState.SEEN
         }
     }
+    val combinedGrid = remember(posts, reels) { mergeProfileGrid(posts, reels) }
 
     val canMessage = !isOwnProfile && !isBlocked && (profile.messagePrivacy == "everyone" || isFollowing)
     val bioUrls = remember(profile.bio) { UrlPattern.findAll(profile.bio).map { it.value }.toList() }
@@ -359,7 +385,10 @@ fun ProfileScreen(
                                     ringGapColor = pageBg,
                                     onClick = {
                                         when {
-                                            liveStories.isNotEmpty() -> storyViewerStack = liveStories
+                                            liveStories.isNotEmpty() -> {
+                                                snapshotSeenIds = seenStoryIds
+                                                storyViewerStack = liveStories
+                                            }
                                             isOwnProfile -> onOpenCreateStory()
                                         }
                                     }
@@ -397,9 +426,24 @@ fun ProfileScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    ProfileStatColumn(formatCompactCount(profile.postsCount), strings.posts.lowercase(), onBg, muted)
-                                    ProfileStatColumn(formatCompactCount(profile.followersCount), strings.followers.lowercase(), onBg, muted)
-                                    ProfileStatColumn(formatCompactCount(profile.followingCount), strings.following.lowercase(), onBg, muted)
+                                    val totalPublished = maxOf(profile.postsCount, (posts.size + reels.size).toLong())
+                                    ProfileStatColumn(formatCompactCount(totalPublished), strings.posts.lowercase(), onBg, muted)
+                                    ProfileStatColumn(
+                                        count = formatCompactCount(profile.followersCount),
+                                        label = strings.followers.lowercase(),
+                                        onBg = onBg,
+                                        muted = muted,
+                                        testTag = "profile_followers_stat",
+                                        onClick = { followListTab = 0 }
+                                    )
+                                    ProfileStatColumn(
+                                        count = formatCompactCount(profile.followingCount),
+                                        label = strings.following.lowercase(),
+                                        onBg = onBg,
+                                        muted = muted,
+                                        testTag = "profile_following_stat",
+                                        onClick = { followListTab = 1 }
+                                    )
                                 }
                             }
                         }
@@ -614,16 +658,18 @@ fun ProfileScreen(
                     }
                 }
 
-                // Story Highlights Horizontal Strip (Screenshot 4) — Persistent Gallery Highlights + Active Stories
-                item(key = "story_highlights") {
-                    ProfileHighlightsSection(
-                        ownerKey = profile.userId,
-                        isOwnProfile = isOwnProfile,
-                        onBg = onBg,
-                        muted = muted,
-                        storyHighlights = highlights,
-                        onOpenStoryHighlight = { storyViewerStack = listOf(it) }
-                    )
+                // Story Highlights Horizontal Strip (Screenshot 4) — hidden for unfollowed private accounts
+                if (!isPrivateLocked) {
+                    item(key = "story_highlights") {
+                        ProfileHighlightsSection(
+                            ownerKey = profile.userId,
+                            isOwnProfile = isOwnProfile,
+                            onBg = onBg,
+                            muted = muted,
+                            storyHighlights = highlights,
+                            onOpenStoryHighlight = { storyViewerStack = listOf(it) }
+                        )
+                    }
                 }
 
                 // 4-Icon Tab Bar with underline (Screenshot 4: Grid | Reels | Saved | Tagged)
@@ -725,8 +771,16 @@ fun ProfileScreen(
                                                             Box(
                                                                 modifier = Modifier
                                                                     .fillMaxSize()
-                                                                    .background(Brush.verticalGradient(listOf(StoryPurple, ChatPink)))
-                                                            )
+                                                                    .background(Brush.verticalGradient(listOf(StoryPurple, ChatPink))),
+                                                                contentAlignment = Alignment.Center
+                                                            ) {
+                                                                Icon(
+                                                                    imageVector = Icons.Rounded.PlayArrow,
+                                                                    contentDescription = "Reel video",
+                                                                    tint = Color.White.copy(alpha = 0.92f),
+                                                                    modifier = Modifier.size(38.dp)
+                                                                )
+                                                            }
                                                         }
 
                                                         // Status badge for non-public / trial / scheduled reels
@@ -842,92 +896,122 @@ fun ProfileScreen(
                                     }
                                 }
                             }
-                            else -> {
-                                val gridPosts = when {
-                                    isSavedTab -> savedPosts
-                                    isTaggedTab -> taggedPosts
-                                    else -> posts
-                                }
-                                if (gridPosts.isEmpty()) {
-                                    val msg = when {
-                                        isSavedTab -> "Saved posts appear here."
-                                        isTaggedTab -> "Posts mentioning @${profile.username} appear here."
-                                        else -> "No posts published yet."
+                            !isSavedTab && !isTaggedTab -> {
+                                // Main Profile Posts Grid: shows BOTH Photo/Video Posts AND Reels newest-first!
+                                if (combinedGrid.isEmpty()) {
+                                    EmptyProfileTabNote("No posts or reels published yet.", muted)
+                                } else {
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.padding(top = 2.dp)) {
+                                        combinedGrid.chunked(3).forEach { rowItems ->
+                                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                rowItems.forEach { entry ->
+                                                    when (entry) {
+                                                        is ProfileGridEntry.PostEntry -> {
+                                                            val post = entry.post
+                                                            ProfilePostGridTile(
+                                                                post = post,
+                                                                isDark = isDark,
+                                                                modifier = Modifier.weight(1f),
+                                                                onClick = { selectedPost = post }
+                                                            )
+                                                        }
+                                                        is ProfileGridEntry.ReelEntry -> {
+                                                            val reel = entry.reel
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .weight(1f)
+                                                                    .aspectRatio(1f)
+                                                                    .background(Color(0xFF18181B))
+                                                                    .clickable { onOpenReel(reel.id) }
+                                                                    .testTag("profile_grid_reel_tile_${reel.id}"),
+                                                                contentAlignment = Alignment.Center
+                                                            ) {
+                                                                if (reel.thumbnailUrl.startsWith("https://")) {
+                                                                    AsyncImage(
+                                                                        model = reel.thumbnailUrl,
+                                                                        contentDescription = reel.caption.ifBlank { "Reel" },
+                                                                        modifier = Modifier.fillMaxSize(),
+                                                                        contentScale = ContentScale.Crop
+                                                                    )
+                                                                } else {
+                                                                    Box(
+                                                                        modifier = Modifier
+                                                                            .fillMaxSize()
+                                                                            .background(Brush.linearGradient(listOf(StoryPurple, StoryPink, ChatBlue))),
+                                                                        contentAlignment = Alignment.Center
+                                                                    ) {
+                                                                        Icon(
+                                                                            imageVector = Icons.Rounded.PlayArrow,
+                                                                            contentDescription = "Reel",
+                                                                            tint = Color.White,
+                                                                            modifier = Modifier.size(34.dp)
+                                                                        )
+                                                                    }
+                                                                }
+                                                                // Crisp Reel Play Icon badge (top-right)
+                                                                Surface(
+                                                                    shape = CircleShape,
+                                                                    color = Color.Black.copy(alpha = 0.55f),
+                                                                    modifier = Modifier
+                                                                        .align(Alignment.TopEnd)
+                                                                        .padding(6.dp)
+                                                                ) {
+                                                                    Icon(
+                                                                        imageVector = Icons.Rounded.PlayArrow,
+                                                                        contentDescription = "Reel video",
+                                                                        tint = Color.White,
+                                                                        modifier = Modifier
+                                                                            .padding(3.dp)
+                                                                            .size(16.dp)
+                                                                    )
+                                                                }
+                                                                // View count footer
+                                                                Row(
+                                                                    modifier = Modifier
+                                                                        .align(Alignment.BottomStart)
+                                                                        .fillMaxWidth()
+                                                                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xBB000000))))
+                                                                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                                                                    verticalAlignment = Alignment.CenterVertically
+                                                                ) {
+                                                                    Icon(
+                                                                        imageVector = Icons.Rounded.PlayArrow,
+                                                                        contentDescription = null,
+                                                                        tint = Color.White,
+                                                                        modifier = Modifier.size(13.dp)
+                                                                    )
+                                                                    Text(
+                                                                        text = formatCompactCount(reel.viewsCount),
+                                                                        color = Color.White,
+                                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 10.sp)
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                repeat(3 - rowItems.size) { Spacer(Modifier.weight(1f)) }
+                                            }
+                                        }
                                     }
+                                }
+                            }
+                            else -> {
+                                val gridPosts = if (isSavedTab) savedPosts else taggedPosts
+                                if (gridPosts.isEmpty()) {
+                                    val msg = if (isSavedTab) "Saved posts appear here." else "Posts mentioning @${profile.username} appear here."
                                     EmptyProfileTabNote(msg, muted)
                                 } else {
                                     Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.padding(top = 2.dp)) {
                                         gridPosts.chunked(3).forEach { rowItems ->
                                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                                                 rowItems.forEach { post ->
-                                                    val isVideo = post.mediaType == "video"
-                                                    val isCarousel = post.mediaUrls.size > 1
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .weight(1f)
-                                                            .aspectRatio(1f)
-                                                            .background(if (isDark) Color(0xFF1A1E22) else Color(0xFFF3F4F6))
-                                                            .clickable { selectedPost = post }
-                                                            .testTag("profile_post_tile_${post.id}"),
-                                                        contentAlignment = Alignment.Center
-                                                    ) {
-                                                        if (post.mediaUrl.startsWith("https://")) {
-                                                            AsyncImage(
-                                                                model = post.mediaUrl,
-                                                                contentDescription = post.caption,
-                                                                modifier = Modifier.fillMaxSize(),
-                                                                contentScale = ContentScale.Crop
-                                                            )
-                                                            if (isVideo) {
-                                                                Icon(
-                                                                    imageVector = Icons.Rounded.Videocam,
-                                                                    contentDescription = "Video",
-                                                                    tint = Color.White,
-                                                                    modifier = Modifier
-                                                                        .align(Alignment.TopEnd)
-                                                                        .padding(6.dp)
-                                                                        .size(18.dp)
-                                                                )
-                                                            } else if (isCarousel) {
-                                                                Icon(
-                                                                    imageVector = Icons.Rounded.Collections,
-                                                                    contentDescription = "Carousel",
-                                                                    tint = Color.White,
-                                                                    modifier = Modifier
-                                                                        .align(Alignment.TopEnd)
-                                                                        .padding(6.dp)
-                                                                        .size(18.dp)
-                                                                )
-                                                            }
-                                                            if (post.musicTitle.isNotBlank()) {
-                                                                Icon(
-                                                                    imageVector = Icons.Rounded.MusicNote,
-                                                                    contentDescription = "Has song",
-                                                                    tint = Color.White,
-                                                                    modifier = Modifier
-                                                                        .align(Alignment.BottomEnd)
-                                                                        .padding(6.dp)
-                                                                        .size(16.dp)
-                                                                )
-                                                            }
-                                                        } else {
-                                                            Box(
-                                                                modifier = Modifier
-                                                                    .fillMaxSize()
-                                                                    .background(Brush.linearGradient(listOf(StoryOrange, StoryPink, ChatBlue)))
-                                                                    .padding(8.dp),
-                                                                contentAlignment = Alignment.Center
-                                                            ) {
-                                                                Text(
-                                                                    text = post.caption,
-                                                                    color = Color.White,
-                                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                                    maxLines = 4,
-                                                                    overflow = TextOverflow.Ellipsis
-                                                                )
-                                                            }
-                                                        }
-                                                    }
+                                                    ProfilePostGridTile(
+                                                        post = post,
+                                                        isDark = isDark,
+                                                        modifier = Modifier.weight(1f),
+                                                        onClick = { selectedPost = post }
+                                                    )
                                                 }
                                                 repeat(3 - rowItems.size) { Spacer(Modifier.weight(1f)) }
                                             }
@@ -947,9 +1031,12 @@ fun ProfileScreen(
             stories = stack,
             currentUserId = currentUserId,
             likedKeys = likedKeys,
+            previouslySeenIds = snapshotSeenIds,
             onMarkSeen = { sid ->
                 seenStoryIds = seenStore.markSeen(currentUserId, sid)
             },
+            onRecordStoryView = onRecordStoryView,
+            observeStoryViews = observeStoryViews,
             onDismiss = { storyViewerStack = null },
             onReact = onReactStory,
             onArchive = { s ->
@@ -1237,11 +1324,46 @@ fun ProfileScreen(
             dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text(strings.cancel) } }
         )
     }
+    if (followListTab != null) {
+        FollowListSheet(
+            targetProfile = profile,
+            initialTab = followListTab ?: 0,
+            currentUserId = currentUserId,
+            profilesById = profilesById,
+            myFollowingIds = followingIds,
+            isPrivateLocked = isPrivateLocked,
+            observeFollowers = observeFollowers,
+            observeFollowingForUser = observeFollowingForUser,
+            onOpenProfile = onOpenProfile,
+            onToggleFollowUser = onToggleFollowUser,
+            onDismiss = { followListTab = null }
+        )
+    }
 }
 
 @Composable
-private fun ProfileStatColumn(count: String, label: String, onBg: Color, muted: Color) {
-    Column(horizontalAlignment = Alignment.Start) {
+private fun ProfileStatColumn(
+    count: String,
+    label: String,
+    onBg: Color,
+    muted: Color,
+    testTag: String? = null,
+    onClick: (() -> Unit)? = null
+) {
+    Column(
+        horizontalAlignment = Alignment.Start,
+        modifier = Modifier
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+            .then(
+                if (onClick != null) {
+                    Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onClick)
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                } else Modifier
+            )
+    ) {
         Text(
             text = count,
             style = MaterialTheme.typography.titleLarge.copy(
@@ -1281,3 +1403,133 @@ private fun ToggleLine(label: String, checked: Boolean, onChange: (Boolean) -> U
         Switch(checked = checked, onCheckedChange = onChange)
     }
 }
+
+sealed interface ProfileGridEntry {
+    val timestampMs: Long
+
+    data class PostEntry(val post: Post, override val timestampMs: Long) : ProfileGridEntry
+    data class ReelEntry(val reel: Reel, override val timestampMs: Long) : ProfileGridEntry
+}
+
+/**
+ * Pure helper merging photo/video Posts and Reels into a single Profile main grid,
+ * sorted strictly newest-first by creation timestamp.
+ */
+fun mergeProfileGrid(posts: List<Post>, reels: List<Reel>): List<ProfileGridEntry> {
+    val postEntries = posts.map { p ->
+        ProfileGridEntry.PostEntry(p, p.createdAt?.toDate()?.time ?: 0L)
+    }
+    val reelEntries = reels.map { r ->
+        ProfileGridEntry.ReelEntry(r, r.createdAt?.toDate()?.time ?: 0L)
+    }
+    return (postEntries + reelEntries).sortedByDescending { it.timestampMs }
+}
+
+@Composable
+private fun ProfilePostGridTile(
+    post: Post,
+    isDark: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val isVideo = post.mediaType == "video"
+    val isCarousel = post.mediaUrls.size > 1
+    Box(
+        modifier = modifier
+            .aspectRatio(1f)
+            .background(if (isDark) Color(0xFF1A1E22) else Color(0xFFF3F4F6))
+            .clickable(onClick = onClick)
+            .testTag("profile_post_tile_${post.id}"),
+        contentAlignment = Alignment.Center
+    ) {
+        when {
+            isVideo && post.mediaUrl.startsWith("https://") -> {
+                // coil-compose does not decode .mp4 frames; show a crisp video tile with Play icon
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Brush.linearGradient(listOf(Color(0xFF1F2937), Color(0xFF374151), StoryPurple))),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = "Video post",
+                            tint = Color.White,
+                            modifier = Modifier.size(32.dp)
+                        )
+                        if (post.caption.isNotBlank()) {
+                            Text(
+                                text = post.caption,
+                                color = Color.White.copy(alpha = 0.88f),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+                Icon(
+                    imageVector = Icons.Rounded.Videocam,
+                    contentDescription = "Video",
+                    tint = Color.White,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .size(18.dp)
+                )
+            }
+            post.mediaUrl.startsWith("https://") -> {
+                AsyncImage(
+                    model = post.mediaUrl,
+                    contentDescription = post.caption,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+                if (isCarousel) {
+                    Icon(
+                        imageVector = Icons.Rounded.Collections,
+                        contentDescription = "Carousel",
+                        tint = Color.White,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .size(18.dp)
+                    )
+                }
+            }
+            else -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Brush.linearGradient(listOf(StoryOrange, StoryPink, ChatBlue)))
+                        .padding(8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = post.caption,
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        if (post.musicTitle.isNotBlank()) {
+            Icon(
+                imageVector = Icons.Rounded.MusicNote,
+                contentDescription = "Has song",
+                tint = Color.White,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(6.dp)
+                    .size(16.dp)
+            )
+        }
+    }
+}
+

@@ -161,6 +161,19 @@ data class Story(
 
 @Keep
 @IgnoreExtraProperties
+data class StoryView(
+    @DocumentId val id: String = "",
+    val storyId: String = "",
+    val storyAuthorId: String = "",
+    val viewerId: String = "",
+    val viewerUsername: String = "",
+    val viewerDisplayName: String = "",
+    val viewerAvatarUrl: String = "",
+    @ServerTimestamp val viewedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
 data class Comment(
     @DocumentId val id: String = "",
     val targetType: String = "post",

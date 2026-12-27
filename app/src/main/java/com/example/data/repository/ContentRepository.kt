@@ -12,6 +12,7 @@ import com.example.data.model.Post
 import com.example.data.model.Reel
 import com.example.data.model.SavedPost
 import com.example.data.model.Story
+import com.example.data.model.StoryView
 import com.example.data.model.UserProfile
 import com.google.firebase.Timestamp
 import com.google.firebase.Firebase
@@ -38,7 +39,7 @@ class ContentRepository(
         auth.currentUser?.uid
             ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
 
-    fun observePublicPosts(limitCount: Long = 50L): Flow<List<Post>> = flow {
+    fun observePublicPosts(limitCount: Long = 100L): Flow<List<Post>> = flow {
         val uid = requireUserId()
         emitAll(
             db.collection("posts")
@@ -54,13 +55,26 @@ class ContentRepository(
         )
     }
 
+    /**
+     * Fetches posts belonging to [authorId].
+     * When viewing another user's profile (`authorId != uid`), explicitly filters
+     * `visibility == "public"` so Firestore Security Rules never reject the query
+     * due to that user's archived or followers-only posts.
+     */
     fun observeUserPosts(authorId: String, includeArchived: Boolean = false): Flow<List<Post>> = flow {
         val uid = requireUserId()
-        emitAll(
+        val query = if (authorId == uid) {
             db.collection("posts")
                 .whereEqualTo("authorId", authorId)
                 .limit(100)
-                .snapshots()
+        } else {
+            db.collection("posts")
+                .whereEqualTo("authorId", authorId)
+                .whereEqualTo("visibility", "public")
+                .limit(100)
+        }
+        emitAll(
+            query.snapshots()
                 .map { snap ->
                     snap.toObjects(Post::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .filter { !it.removed && ((includeArchived && authorId == uid) || !it.archived) }
@@ -119,7 +133,7 @@ class ContentRepository(
         emitAll(
             db.collection("stories")
                 .whereEqualTo("audience", "public")
-                .limit(80)
+                .limit(150)
                 .snapshots()
                 .map { snap ->
                     val now = System.currentTimeMillis()
@@ -206,7 +220,9 @@ class ContentRepository(
         taggedPeopleRaw: String = "",
         musicTitleRaw: String = "",
         musicArtistRaw: String = "",
-        musicAudioUrlRaw: String = ""
+        musicAudioUrlRaw: String = "",
+        mediaTypeRaw: String = "",
+        clientPostId: String = ""
     ): Result<Unit> {
         var path = "posts"
         return try {
@@ -219,7 +235,10 @@ class ContentRepository(
             val lowerUrl = mediaUrl.lowercase()
             val mediaType = when {
                 mediaUrl.isEmpty() -> "text"
-                lowerUrl.contains(".mp4") || lowerUrl.contains(".webm") || lowerUrl.contains(".mov") || lowerUrl.contains(".m3u8") -> "video"
+                mediaTypeRaw == "video" -> "video"
+                mediaTypeRaw == "image" -> "image"
+                lowerUrl.contains(".mp4") || lowerUrl.contains(".webm") || lowerUrl.contains(".mov") ||
+                    lowerUrl.contains(".m4v") || lowerUrl.contains(".3gp") || lowerUrl.contains(".m3u8") -> "video"
                 else -> "image"
             }
             val tags = sanitizeHashtags("$hashtagsRaw $caption")
@@ -235,9 +254,9 @@ class ContentRepository(
             val visibility = if (visibilityRaw == "followers") "followers" else "public"
             val location = locationRaw.trim().take(100)
 
-            val postRef = db.collection("posts").document()
+            val safeDocId = clientPostId.trim().takeIf { it.matches(Regex("^[a-zA-Z0-9_-]{8,64}$")) }
+            val postRef = if (safeDocId != null) db.collection("posts").document(safeDocId) else db.collection("posts").document()
             path = postRef.path
-            val batch = db.batch()
             val payload = mutableMapOf<String, Any>(
                 "authorId" to uid,
                 "authorUsername" to author.username.ifBlank { "creator" },
@@ -262,19 +281,33 @@ class ContentRepository(
             if (musicTitle.isNotEmpty()) payload["musicTitle"] = musicTitle
             if (musicArtist.isNotEmpty()) payload["musicArtist"] = musicArtist
             if (musicAudioUrl.isNotEmpty()) payload["musicAudioUrl"] = musicAudioUrl
-            batch.set(postRef, payload)
-            batch.update(
-                db.collection("profiles").document(uid),
-                mapOf(
-                    "postsCount" to FieldValue.increment(1L),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            )
-            batch.commit().await()
 
-            // Index hashtags independently so a tag conflict never fails post publishing
-            tags.take(5).forEach { tag ->
-                incrementHashtagSafe(tag)
+            // Transaction prevents duplicate Post docs and double-counted postsCount on retries/double-taps
+            val profileRef = db.collection("profiles").document(uid)
+            val created = db.runTransaction { tx ->
+                val existingPost = tx.get(postRef)
+                if (existingPost.exists()) {
+                    false
+                } else {
+                    tx.set(postRef, payload)
+                    val profileSnap = tx.get(profileRef)
+                    if (profileSnap.exists()) {
+                        tx.update(
+                            profileRef,
+                            mapOf(
+                                "postsCount" to FieldValue.increment(1L),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                    true
+                }
+            }.await()
+
+            if (created) {
+                tags.take(5).forEach { tag ->
+                    incrementHashtagSafe(tag)
+                }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -326,7 +359,7 @@ class ContentRepository(
         thumbnailUrlRaw = thumbnailUrlRaw,
         hashtagsRaw = hashtagsRaw,
         extras = emptyMap()
-    ).map { Unit }
+    ).map { }
 
     suspend fun createReelFull(
         author: UserProfile,
@@ -448,7 +481,8 @@ class ContentRepository(
         mentionRaw: String = "",
         effectRaw: String = "none",
         drawDataRaw: String = "",
-        textColorHexRaw: String = "#FFFFFF"
+        textColorHexRaw: String = "#FFFFFF",
+        clientStoryId: String = ""
     ): Result<Unit> {
         var path = "stories"
         return try {
@@ -469,13 +503,15 @@ class ContentRepository(
             val lowerUrl = mediaUrl.lowercase()
             val mediaType = when {
                 mediaUrl.isEmpty() -> "text"
-                mediaTypeRaw == "video" || lowerUrl.contains(".mp4") || lowerUrl.contains(".webm") || lowerUrl.contains(".mov") -> "video"
+                mediaTypeRaw == "video" || lowerUrl.contains(".mp4") || lowerUrl.contains(".webm") || lowerUrl.contains(".mov") ||
+                    lowerUrl.contains(".m4v") || lowerUrl.contains(".3gp") -> "video"
                 else -> "image"
             }
             val audience = if (audienceRaw == "followers") "followers" else "public"
             val expiresAtMs = System.currentTimeMillis() + 24L * 60L * 60L * 1000L
 
-            val ref = db.collection("stories").document()
+            val safeDocId = clientStoryId.trim().takeIf { it.matches(Regex("^[a-zA-Z0-9_-]{8,64}$")) }
+            val ref = if (safeDocId != null) db.collection("stories").document(safeDocId) else db.collection("stories").document()
             path = ref.path
             val payload = mutableMapOf<String, Any>(
                 "authorId" to uid,
@@ -499,7 +535,11 @@ class ContentRepository(
             if (musicTitle.isNotEmpty()) payload["musicTitle"] = musicTitle
             if (musicArtist.isNotEmpty()) payload["musicArtist"] = musicArtist
             if (musicAudioUrl.isNotEmpty()) payload["musicAudioUrl"] = musicAudioUrl
-            ref.set(payload).await()
+            db.runTransaction { tx ->
+                if (!tx.get(ref).exists()) {
+                    tx.set(ref, payload)
+                }
+            }.await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -549,7 +589,40 @@ class ContentRepository(
     }
 
     suspend fun deleteStory(storyId: String): Result<Unit> = runSafeDelete("stories", storyId)
-    suspend fun deletePost(postId: String): Result<Unit> = runSafeDelete("posts", postId)
+    suspend fun deletePost(postId: String): Result<Unit> {
+        val path = "posts/$postId"
+        return try {
+            val uid = requireUserId()
+            require(postId.isNotBlank()) { "Document ID missing." }
+            val postRef = db.collection("posts").document(postId)
+            val profileRef = db.collection("profiles").document(uid)
+            db.runTransaction { tx ->
+                val postSnap = tx.get(postRef)
+                if (!postSnap.exists()) return@runTransaction
+                val authorId = postSnap.getString("authorId").orEmpty()
+                val profileSnap = if (authorId == uid) tx.get(profileRef) else null
+                tx.delete(postRef)
+                if (profileSnap != null && profileSnap.exists()) {
+                    val currentCount = profileSnap.getLong("postsCount") ?: 0L
+                    if (currentCount > 0L) {
+                        tx.update(
+                            profileRef,
+                            mapOf(
+                                "postsCount" to FieldValue.increment(-1L),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
     suspend fun deleteReel(reelId: String): Result<Unit> = runSafeDelete("reels", reelId)
 
     private suspend fun runSafeDelete(collection: String, docId: String): Result<Unit> {
@@ -749,6 +822,64 @@ class ContentRepository(
             handleFirestoreError(e, OperationType.CREATE, path)
             Result.failure(e)
         }
+    }
+
+    suspend fun recordStoryView(story: Story, viewer: UserProfile): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
+        if (story.id.isBlank() || story.authorId.isBlank() || story.authorId == uid) {
+            return Result.success(Unit)
+        }
+        val docId = "${story.id}_$uid"
+        val path = "storyViews/$docId"
+        return try {
+            val ref = db.collection("storyViews").document(docId)
+            val existing = ref.get().await()
+            if (!existing.exists()) {
+                ref.set(
+                    mapOf(
+                        "storyId" to story.id,
+                        "storyAuthorId" to story.authorId,
+                        "viewerId" to uid,
+                        "viewerUsername" to viewer.username.ifBlank { "creator" }.take(30),
+                        "viewerDisplayName" to viewer.displayName.ifBlank { "Creator" }.take(60),
+                        "viewerAvatarUrl" to sanitizeHttpsUrl(viewer.avatarUrl),
+                        "viewedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeStoryViews(storyId: String, storyAuthorId: String): Flow<List<StoryView>> = flow {
+        val uid = auth.currentUser?.uid ?: run {
+            emit(emptyList())
+            return@flow
+        }
+        if (storyId.isBlank() || storyAuthorId != uid) {
+            emit(emptyList())
+            return@flow
+        }
+        emitAll(
+            db.collection("storyViews")
+                .whereEqualTo("storyId", storyId)
+                .whereEqualTo("storyAuthorId", uid)
+                .limit(200)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(StoryView::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.viewedAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    logFlowError(error, uid, OperationType.LIST, "storyViews")
+                    emit(emptyList())
+                }
+        )
     }
 
     private fun logFlowError(error: Throwable, uid: String, op: OperationType, path: String) {

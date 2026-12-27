@@ -16,6 +16,7 @@ import com.example.data.model.Post
 import com.example.data.model.ProductItem
 import com.example.data.model.Reel
 import com.example.data.model.Story
+import com.example.data.model.StoryView
 import com.example.data.model.UiState
 import com.example.data.model.UserNote
 import com.example.data.model.UserPrivate
@@ -237,6 +238,14 @@ class SocialViewModel(
         profileRepo.observeProfile(userId)
             .catch { error -> unwrapOrThrow(error, "peerProfile:$userId"); emit(null) }
 
+    fun observeFollowers(userId: String): Flow<List<com.example.data.model.FollowRecord>> =
+        profileRepo.observeFollowers(userId)
+            .catch { error -> unwrapOrThrow(error, "followers:$userId"); emit(emptyList()) }
+
+    fun observeFollowingForUser(userId: String): Flow<List<com.example.data.model.FollowRecord>> =
+        profileRepo.observeFollowing(userId)
+            .catch { error -> unwrapOrThrow(error, "following:$userId"); emit(emptyList()) }
+
     fun searchPeople(query: String, immediate: Boolean = false) {
         _searchQuery.value = query
         searchJob?.cancel()
@@ -388,11 +397,46 @@ class SocialViewModel(
         taggedPeople: String = "",
         musicTitle: String = "",
         musicArtist: String = "",
-        musicAudioUrl: String = ""
+        musicAudioUrl: String = "",
+        mediaType: String = "",
+        clientPostId: String = ""
     ) {
-        val me = currentProfile() ?: return
-        runAction(successMessage = "Post published") {
-            contentRepo.createPost(
+        viewModelScope.launch {
+            createPostAwait(
+                caption = caption,
+                mediaUrl = mediaUrl,
+                hashtags = hashtags,
+                visibility = visibility,
+                mediaUrls = mediaUrls,
+                location = location,
+                taggedPeople = taggedPeople,
+                musicTitle = musicTitle,
+                musicArtist = musicArtist,
+                musicAudioUrl = musicAudioUrl,
+                mediaType = mediaType,
+                clientPostId = clientPostId
+            )
+        }
+    }
+
+    suspend fun createPostAwait(
+        caption: String,
+        mediaUrl: String,
+        hashtags: String,
+        visibility: String,
+        mediaUrls: List<String> = emptyList(),
+        location: String = "",
+        taggedPeople: String = "",
+        musicTitle: String = "",
+        musicArtist: String = "",
+        musicAudioUrl: String = "",
+        mediaType: String = "",
+        clientPostId: String = ""
+    ): Result<Unit> {
+        val me = currentProfile() ?: return Result.failure(IllegalStateException("Profile अभी लोड नहीं हुआ। कृपया पुनः प्रयास करें।"))
+        _isBusy.value = true
+        return try {
+            val res = contentRepo.createPost(
                 author = me,
                 captionRaw = caption,
                 mediaUrlRaw = mediaUrl,
@@ -403,8 +447,15 @@ class SocialViewModel(
                 taggedPeopleRaw = taggedPeople,
                 musicTitleRaw = musicTitle,
                 musicArtistRaw = musicArtist,
-                musicAudioUrlRaw = musicAudioUrl
+                musicAudioUrlRaw = musicAudioUrl,
+                mediaTypeRaw = mediaType,
+                clientPostId = clientPostId
             )
+            res.onSuccess { _toast.tryEmit("Post सफलतापूर्वक Publish हुई!") }
+                .onFailure { _toast.tryEmit(it.localizedMessage ?: "Post publish नहीं हो सकी।") }
+            res
+        } finally {
+            _isBusy.value = false
         }
     }
 
@@ -502,11 +553,47 @@ class SocialViewModel(
         mention: String = "",
         effect: String = "none",
         drawData: String = "",
-        textColorHex: String = "#FFFFFF"
+        textColorHex: String = "#FFFFFF",
+        clientStoryId: String = ""
     ) {
-        val me = currentProfile() ?: return
-        runAction(successMessage = "Story live for 24h") {
-            contentRepo.createStory(
+        viewModelScope.launch {
+            createStoryAwait(
+                caption = caption,
+                mediaUrl = mediaUrl,
+                audience = audience,
+                mediaType = mediaType,
+                stickerText = stickerText,
+                musicTitle = musicTitle,
+                musicArtist = musicArtist,
+                musicAudioUrl = musicAudioUrl,
+                mention = mention,
+                effect = effect,
+                drawData = drawData,
+                textColorHex = textColorHex,
+                clientStoryId = clientStoryId
+            )
+        }
+    }
+
+    suspend fun createStoryAwait(
+        caption: String,
+        mediaUrl: String,
+        audience: String,
+        mediaType: String = "",
+        stickerText: String = "",
+        musicTitle: String = "",
+        musicArtist: String = "",
+        musicAudioUrl: String = "",
+        mention: String = "",
+        effect: String = "none",
+        drawData: String = "",
+        textColorHex: String = "#FFFFFF",
+        clientStoryId: String = ""
+    ): Result<Unit> {
+        val me = currentProfile() ?: return Result.failure(IllegalStateException("Profile अभी लोड नहीं हुआ। कृपया पुनः प्रयास करें।"))
+        _isBusy.value = true
+        return try {
+            val res = contentRepo.createStory(
                 me, caption, mediaUrl, audience,
                 mediaTypeRaw = mediaType,
                 stickerTextRaw = stickerText,
@@ -516,8 +603,14 @@ class SocialViewModel(
                 mentionRaw = mention,
                 effectRaw = effect,
                 drawDataRaw = drawData,
-                textColorHexRaw = textColorHex
+                textColorHexRaw = textColorHex,
+                clientStoryId = clientStoryId
             )
+            res.onSuccess { _toast.tryEmit("Story 24 घंटे के लिए Live हो गई!") }
+                .onFailure { _toast.tryEmit(it.localizedMessage ?: "Story publish नहीं हो सकी।") }
+            res
+        } finally {
+            _isBusy.value = false
         }
     }
 
@@ -568,6 +661,16 @@ class SocialViewModel(
             contentRepo.addComment(targetType, targetId, targetOwnerId, me, text, parentCommentId)
         }
     }
+
+    fun recordStoryView(story: Story) {
+        val me = currentProfile() ?: return
+        viewModelScope.launch {
+            contentRepo.recordStoryView(story, me)
+        }
+    }
+
+    fun observeStoryViews(storyId: String, storyAuthorId: String): Flow<List<StoryView>> =
+        contentRepo.observeStoryViews(storyId, storyAuthorId)
 
     fun sendMessage(peerId: String, text: String, imageUrl: String = "", onSuccess: (String) -> Unit = {}) {
         val me = currentProfile() ?: return

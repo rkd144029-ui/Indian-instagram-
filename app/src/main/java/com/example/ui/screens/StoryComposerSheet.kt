@@ -83,11 +83,13 @@ import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 import com.example.data.storage.StorageRepository
 import com.example.data.storage.UploadProgressState
+import com.example.ui.components.CropAspectPreset
 import com.example.ui.components.StoryDrawOverlay
 import com.example.ui.components.StoryDrawStroke
 import com.example.ui.components.StoryEffectPresets
 import com.example.ui.components.findStoryEffect
 import com.example.ui.components.parseSafeColor
+import com.example.ui.components.renderEditedPhotoToCache
 import com.example.ui.components.serializeDrawStrokes
 import com.example.ui.components.storyColorFilter
 import com.example.ui.theme.ChatBlue
@@ -97,6 +99,7 @@ import com.example.ui.theme.StoryPink
 import com.example.ui.theme.StoryPurple
 import com.example.ui.theme.StoryYellow
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 private val StoryColorChoices = listOf(
     "#FFFFFF", "#FDE047", "#FF4D8D", "#38BDF8", "#FB923C", "#111827"
@@ -123,7 +126,22 @@ fun StoryComposerSheet(
         effect: String,
         drawData: String,
         textColorHex: String
-    ) -> Unit
+    ) -> Unit,
+    onPublishStoryAwait: (suspend (
+        caption: String,
+        mediaUrl: String,
+        audience: String,
+        mediaType: String,
+        stickerText: String,
+        musicTitle: String,
+        musicArtist: String,
+        musicAudioUrl: String,
+        mention: String,
+        effect: String,
+        drawData: String,
+        textColorHex: String,
+        clientStoryId: String
+    ) -> Result<Unit>)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -142,10 +160,12 @@ fun StoryComposerSheet(
     var stickerText by remember { mutableStateOf("") }
     var mention by remember { mutableStateOf("") }
     var effectId by remember { mutableStateOf("none") }
+    var cropPreset by remember { mutableStateOf(CropAspectPreset.ORIGINAL) }
     var musicTitle by remember { mutableStateOf("") }
     var musicArtist by remember { mutableStateOf("") }
     var musicAudioUrl by remember { mutableStateOf("") }
     var audience by remember { mutableStateOf("public") }
+    val clientStoryId = remember { UUID.randomUUID().toString() }
 
     // Freehand Draw canvas state
     var drawColorHex by remember { mutableStateOf("#FDE047") }
@@ -154,6 +174,7 @@ fun StoryComposerSheet(
     var canvasSize by remember { mutableStateOf(IntSize(1, 1)) }
 
     var audioUploading by remember { mutableStateOf(false) }
+    var isSubmitting by remember { mutableStateOf(false) }
     var uploadState by remember { mutableStateOf<UploadProgressState>(UploadProgressState.Idle) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
 
@@ -211,33 +232,70 @@ fun StoryComposerSheet(
         }
     }
 
-    val isUploading = uploadState is UploadProgressState.Uploading
+    val isUploading = uploadState is UploadProgressState.Uploading || isSubmitting
     val serializedDraw = remember(drawStrokes.size) { serializeDrawStrokes(drawStrokes) }
     val effectPreset = findStoryEffect(effectId)
 
     fun publishNow() {
+        if (isSubmitting || uploadState is UploadProgressState.Uploading) return
+        statusMessage = null
         val localUri = selectedUri
-        if (localUri == null) {
-            onPublishStory(
-                caption, "", audience, "text", stickerText,
-                musicTitle, musicArtist, musicAudioUrl,
-                mention, effectId, serializedDraw, textColorHex
-            )
-            onDismiss()
-            return
-        }
         scope.launch {
-            storageRepo.uploadMediaResumable(localUri, folder = "stories", isVideo = selectedIsVideo).collect { st ->
-                uploadState = st
-                if (st is UploadProgressState.Success) {
+            isSubmitting = true
+            try {
+                val uploadedUrl: String
+                val mediaType: String
+                if (localUri == null) {
+                    uploadedUrl = ""
+                    mediaType = "text"
+                } else {
+                    val uriToUpload = if (!selectedIsVideo && (cropPreset != CropAspectPreset.ORIGINAL || effectId != "none")) {
+                        renderEditedPhotoToCache(context, localUri, cropPreset, effectId) ?: localUri
+                    } else {
+                        localUri
+                    }
+                    var finalState: UploadProgressState = UploadProgressState.Idle
+                    storageRepo.uploadMediaResumable(uriToUpload, folder = "stories", isVideo = selectedIsVideo).collect { st ->
+                        finalState = st
+                        uploadState = st
+                    }
+                    when (val fin = finalState) {
+                        is UploadProgressState.Success -> {
+                            uploadedUrl = fin.downloadUrl
+                            mediaType = if (selectedIsVideo) "video" else "image"
+                        }
+                        is UploadProgressState.Error -> {
+                            statusMessage = fin.message
+                            return@launch
+                        }
+                        else -> {
+                            statusMessage = "Story upload पूरा नहीं हो सका। कृपया पुनः प्रयास करें।"
+                            return@launch
+                        }
+                    }
+                }
+
+                val awaitFn = onPublishStoryAwait
+                if (awaitFn != null) {
+                    val res = awaitFn(
+                        caption, uploadedUrl, audience, mediaType, stickerText,
+                        musicTitle, musicArtist, musicAudioUrl,
+                        mention, effectId, serializedDraw, textColorHex, clientStoryId
+                    )
+                    res.onSuccess { onDismiss() }
+                        .onFailure { err ->
+                            statusMessage = err.localizedMessage ?: "Story save नहीं हो सकी। Retry दबाएं।"
+                        }
+                } else {
                     onPublishStory(
-                        caption, st.downloadUrl, audience,
-                        if (selectedIsVideo) "video" else "image",
-                        stickerText, musicTitle, musicArtist, musicAudioUrl,
+                        caption, uploadedUrl, audience, mediaType, stickerText,
+                        musicTitle, musicArtist, musicAudioUrl,
                         mention, effectId, serializedDraw, textColorHex
                     )
                     onDismiss()
                 }
+            } finally {
+                isSubmitting = false
             }
         }
     }
@@ -373,13 +431,25 @@ fun StoryComposerSheet(
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {
-                        AsyncImage(
-                            model = uri,
-                            contentDescription = "Story preview",
+                        val imgScale = if (cropPreset == CropAspectPreset.ORIGINAL) ContentScale.Crop else ContentScale.Fit
+                        val cropRatio = cropPreset.ratio
+                        Box(
                             modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Crop,
-                            colorFilter = storyColorFilter(effectId)
-                        )
+                            contentAlignment = Alignment.Center
+                        ) {
+                            AsyncImage(
+                                model = uri,
+                                contentDescription = "Story preview",
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(
+                                        if (cropRatio != null) Modifier.aspectRatio(cropRatio)
+                                        else Modifier.fillMaxSize()
+                                    ),
+                                contentScale = imgScale,
+                                colorFilter = storyColorFilter(effectId)
+                            )
+                        }
                     }
                 }
 
@@ -633,13 +703,28 @@ fun StoryComposerSheet(
                     }
                 }
                 5 -> {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(StoryEffectPresets, key = { it.id }) { preset ->
-                            FilterChip(
-                                selected = effectId == preset.id,
-                                onClick = { effectId = preset.id },
-                                label = { Text(preset.label) }
-                            )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Effects", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.78f))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(StoryEffectPresets, key = { it.id }) { preset ->
+                                FilterChip(
+                                    selected = effectId == preset.id,
+                                    onClick = { effectId = preset.id },
+                                    label = { Text(preset.label) }
+                                )
+                            }
+                        }
+                        if (!selectedIsVideo && selectedUri != null) {
+                            Text("Crop Ratio", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.78f))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(CropAspectPreset.entries, key = { it.id }) { preset ->
+                                    FilterChip(
+                                        selected = cropPreset == preset,
+                                        onClick = { cropPreset = preset },
+                                        label = { Text(preset.label) }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -689,7 +774,12 @@ fun StoryComposerSheet(
                 modifier = Modifier.fillMaxWidth().height(52.dp).testTag("publish_story_button")
             ) {
                 Text(
-                    if (isUploading) "Uploading Story…" else "Share to Story (24h)",
+                    when {
+                        uploadState is UploadProgressState.Uploading -> "Uploading Story…"
+                        isSubmitting -> "Saving Story…"
+                        statusMessage != null -> "Retry Story Upload"
+                        else -> "Share to Story (24h)"
+                    },
                     color = Color.White,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                 )

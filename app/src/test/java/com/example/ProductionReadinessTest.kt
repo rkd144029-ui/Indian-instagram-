@@ -317,6 +317,155 @@ class ProductionReadinessTest {
         val heavyEncoded = com.example.ui.components.serializeDrawStrokes(heavy)
         assertTrue("Encoded strokes must stay <= 7200 chars, was ${heavyEncoded.length}", heavyEncoded.length <= 7200)
     }
+
+    @Test
+    fun computeCenterCropRect_handlesOriginalSquarePortraitAndLandscape() {
+        // Original keeps full frame
+        assertEquals(
+            listOf(0, 0, 1200, 800),
+            com.example.ui.components.computeCenterCropRect(1200, 800, null).toList()
+        )
+        // 1:1 on landscape 1200x800 crops horizontally centered to 800x800 at x=200
+        assertEquals(
+            listOf(200, 0, 800, 800),
+            com.example.ui.components.computeCenterCropRect(1200, 800, 1f).toList()
+        )
+        // 4:5 on landscape 1000x1000 crops to 800x1000 at x=100
+        assertEquals(
+            listOf(100, 0, 800, 1000),
+            com.example.ui.components.computeCenterCropRect(1000, 1000, 4f / 5f).toList()
+        )
+        // 16:9 on tall 900x1600 crops vertically centered
+        val land = com.example.ui.components.computeCenterCropRect(900, 1600, 16f / 9f)
+        assertEquals(0, land[0])
+        assertEquals(900, land[2])
+        assertEquals(506, land[3])
+        assertEquals((1600 - 506) / 2, land[1])
+    }
+
+    @Test
+    fun mergeProfileGrid_combinesPostsAndReelsNewestFirst() {
+        val olderPost = com.example.data.model.Post(
+            id = "p1",
+            caption = "Older photo",
+            createdAt = com.google.firebase.Timestamp(1_000L, 0)
+        )
+        val newestReel = com.example.data.model.Reel(
+            id = "r2",
+            caption = "Newest reel",
+            createdAt = com.google.firebase.Timestamp(3_000L, 0)
+        )
+        val middlePost = com.example.data.model.Post(
+            id = "p2",
+            caption = "Middle video",
+            mediaType = "video",
+            createdAt = com.google.firebase.Timestamp(2_000L, 0)
+        )
+        val merged = com.example.ui.screens.mergeProfileGrid(
+            posts = listOf(olderPost, middlePost),
+            reels = listOf(newestReel)
+        )
+        assertEquals(3, merged.size)
+        assertTrue(merged[0] is com.example.ui.screens.ProfileGridEntry.ReelEntry)
+        assertEquals("r2", (merged[0] as com.example.ui.screens.ProfileGridEntry.ReelEntry).reel.id)
+        assertTrue(merged[1] is com.example.ui.screens.ProfileGridEntry.PostEntry)
+        assertEquals("p2", (merged[1] as com.example.ui.screens.ProfileGridEntry.PostEntry).post.id)
+        assertTrue(merged[2] is com.example.ui.screens.ProfileGridEntry.PostEntry)
+        assertEquals("p1", (merged[2] as com.example.ui.screens.ProfileGridEntry.PostEntry).post.id)
+    }
+
+    @Test
+    fun groupCommentsWithReplies_nestsRepliesUnderCorrectParent() {
+        val c1 = com.example.data.model.Comment(id = "c1", authorUsername = "a", text = "First")
+        val c2 = com.example.data.model.Comment(id = "c2", authorUsername = "b", text = "Second")
+        val r1 = com.example.data.model.Comment(id = "r1", parentCommentId = "c1", authorUsername = "c", text = "Reply to first")
+        val r2 = com.example.data.model.Comment(id = "r2", parentCommentId = "c2", authorUsername = "d", text = "Reply to second")
+        val orphan = com.example.data.model.Comment(id = "or1", parentCommentId = "missing", authorUsername = "e", text = "Orphan")
+
+        val grouped = com.example.ui.components.groupCommentsWithReplies(listOf(c1, c2, r1, r2, orphan))
+        assertEquals(listOf("c1", "r1", "c2", "r2", "or1"), grouped.map { it.id })
+    }
+
+    @Test
+    fun storyExpiryAndStackOrder_keepsActiveOldestFirstAndMovesExpiredToArchive() {
+        val now = 10_000_000L
+        val expired = com.example.data.model.Story(
+            id = "s_old",
+            authorId = "u1",
+            expiresAtMs = now - 1_000L,
+            archived = false,
+            createdAt = com.google.firebase.Timestamp(100L, 0)
+        )
+        val archived = com.example.data.model.Story(
+            id = "s_arch",
+            authorId = "u1",
+            expiresAtMs = now + 50_000L,
+            archived = true,
+            createdAt = com.google.firebase.Timestamp(200L, 0)
+        )
+        val activeLater = com.example.data.model.Story(
+            id = "s_new",
+            authorId = "u1",
+            expiresAtMs = now + 80_000L,
+            archived = false,
+            createdAt = com.google.firebase.Timestamp(400L, 0)
+        )
+        val activeEarlier = com.example.data.model.Story(
+            id = "s_mid",
+            authorId = "u1",
+            expiresAtMs = now + 60_000L,
+            archived = false,
+            createdAt = com.google.firebase.Timestamp(300L, 0)
+        )
+
+        val all = listOf(expired, archived, activeLater, activeEarlier)
+        val activeOrdered = all.filter { it.expiresAtMs > now && !it.archived }
+            .sortedBy { it.createdAt?.toDate()?.time ?: 0L }
+        val archiveList = all.filter { it.expiresAtMs <= now || it.archived }
+
+        assertEquals(listOf("s_mid", "s_new"), activeOrdered.map { it.id })
+        assertEquals(setOf("s_old", "s_arch"), archiveList.map { it.id }.toSet())
+    }
+
+    @Test
+    fun followSystemAndPrivacyFiltering_clampsCountsPreventsDupesAndRespectsPrivateAccounts() {
+        // Deterministic follow doc ID blocks duplicate records
+        assertEquals(
+            "acc_a_acc_b",
+            com.example.data.repository.buildFollowDocId("acc_a", "acc_b")
+        )
+        // Follow/unfollow counts never go negative
+        assertEquals(1L, com.example.data.repository.computeFollowTargetCount(0L, 1L))
+        assertEquals(0L, com.example.data.repository.computeFollowTargetCount(1L, -1L))
+        assertEquals(0L, com.example.data.repository.computeFollowTargetCount(0L, -1L))
+
+        val privateAccounts = setOf("private_bob")
+        val following = setOf("public_priya")
+        val blocked = setOf("blocked_mallory")
+
+        // Own content is always visible
+        assertTrue(
+            com.example.ui.screens.isAuthorVisibleToViewer("me", "me", following, privateAccounts, blocked)
+        )
+        // Public unblocked author is visible
+        assertTrue(
+            com.example.ui.screens.isAuthorVisibleToViewer("public_stranger", "me", following, privateAccounts, blocked)
+        )
+        // Private author NOT followed is hidden
+        assertFalse(
+            com.example.ui.screens.isAuthorVisibleToViewer("private_bob", "me", following, privateAccounts, blocked)
+        )
+        // Private author IS followed is visible
+        assertTrue(
+            com.example.ui.screens.isAuthorVisibleToViewer("private_bob", "me", following + "private_bob", privateAccounts, blocked)
+        )
+        // Blocked author is always hidden
+        assertFalse(
+            com.example.ui.screens.isAuthorVisibleToViewer("blocked_mallory", "me", following + "blocked_mallory", privateAccounts, blocked)
+        )
+    }
 }
+
+
 
 

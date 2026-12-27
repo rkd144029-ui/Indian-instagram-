@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -81,17 +82,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.core.i18n.LocalAppStrings
 import com.example.data.firestore.formatRelativeTime
 import com.example.data.model.Post
 import com.example.data.model.Story
+import com.example.data.model.StoryView
 import com.example.ui.components.StoryDrawOverlay
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.findStoryEffect
 import com.example.ui.components.formatCompactCount
 import com.example.ui.components.parseSafeColor
 import com.example.ui.components.storyColorFilter
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import com.example.ui.theme.StoryOrange
 import com.example.ui.theme.StoryPink
 import com.example.ui.theme.StoryPurple
@@ -105,13 +110,17 @@ import kotlinx.coroutines.delay
  * - Visual Effects, Canvas Draw strokes, Text colors, Sticker, Mention & Music playback
  * - Immediate onMarkSeen callback so Story rings switch from colorful to muted gray
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MultiStoryViewerDialog(
     stories: List<Story>,
     initialIndex: Int = 0,
     currentUserId: String,
     likedKeys: Set<String>,
+    previouslySeenIds: Set<String> = emptySet(),
     onMarkSeen: (String) -> Unit,
+    onRecordStoryView: (Story) -> Unit = {},
+    observeStoryViews: (storyId: String, storyAuthorId: String) -> Flow<List<StoryView>> = { _, _ -> emptyFlow() },
     onDismiss: () -> Unit,
     onReact: (Story) -> Unit,
     onArchive: (Story) -> Unit = {},
@@ -134,10 +143,16 @@ fun MultiStoryViewerDialog(
 
     var progress by remember(story.id) { mutableFloatStateOf(0f) }
     var audioPlayer by remember(story.id) { mutableStateOf<MediaPlayer?>(null) }
+    var showViewersSheet by remember(story.id) { mutableStateOf(false) }
 
-    // Mark story seen immediately when viewed
+    val viewers by remember(story.id, isMine) {
+        if (isMine) observeStoryViews(story.id, story.authorId) else emptyFlow()
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+
+    // Mark story seen locally AND record real Firestore view for non-owners
     LaunchedEffect(story.id) {
         onMarkSeen(story.id)
+        if (!isMine) onRecordStoryView(story)
     }
 
     DisposableEffect(story.id) {
@@ -157,11 +172,11 @@ fun MultiStoryViewerDialog(
         }
     }
 
-    LaunchedEffect(story.id, currentIndex) {
-        progress = 0f
+    LaunchedEffect(story.id, currentIndex, showViewersSheet) {
+        if (showViewersSheet) return@LaunchedEffect
         val totalMs = if (isVideoStory) 15_000L else 6_000L
         val step = 60L
-        var elapsed = 0L
+        var elapsed = (progress * totalMs).toLong()
         while (elapsed < totalMs) {
             delay(step)
             elapsed += step
@@ -340,8 +355,9 @@ fun MultiStoryViewerDialog(
                                     hoursLeft > 0L -> "${hoursLeft}h left · ${strings.storyExpiresIn}"
                                     else -> "Expiring soon"
                                 }
+                                val isAlreadyViewed = story.id in previouslySeenIds
                                 Text(
-                                    text = sub,
+                                    text = if (isAlreadyViewed) "$sub · Viewed ✓" else sub,
                                     color = Color.White.copy(alpha = 0.85f),
                                     style = MaterialTheme.typography.labelSmall
                                 )
@@ -399,20 +415,136 @@ fun MultiStoryViewerDialog(
                             textAlign = TextAlign.Start
                         )
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { onReact(story) }) {
-                            Icon(
-                                imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
-                                contentDescription = strings.like,
-                                tint = if (isLiked) StoryPink else Color.White,
-                                modifier = Modifier.size(28.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = { onReact(story) }) {
+                                Icon(
+                                    imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                                    contentDescription = strings.like,
+                                    tint = if (isLiked) StoryPink else Color.White,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                            Text(
+                                "${story.reactionsCount} reactions",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelLarge
                             )
                         }
-                        Text(
-                            "${story.reactionsCount} reactions",
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelLarge
-                        )
+
+                        if (isMine) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = Color.Black.copy(alpha = 0.58f),
+                                modifier = Modifier
+                                    .clickable { showViewersSheet = true }
+                                    .testTag("story_viewers_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Visibility,
+                                        contentDescription = "Story viewers",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "${viewers.size} ${if (viewers.size == 1) "view" else "views"}",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showViewersSheet && isMine) {
+        ModalBottomSheet(
+            onDismissRequest = { showViewersSheet = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Story Viewers (${viewers.size})",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                    )
+                    IconButton(onClick = { showViewersSheet = false }) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close viewers")
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                if (viewers.isEmpty()) {
+                    Text(
+                        text = "अभी तक किसी ने आपकी यह Story नहीं देखी है।",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 24.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(viewers, key = { it.id.ifBlank { "${it.storyId}_${it.viewerId}" } }) { viewer ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                UserAvatar(
+                                    imageUrl = viewer.viewerAvatarUrl,
+                                    displayName = viewer.viewerDisplayName.ifBlank { viewer.viewerUsername },
+                                    size = 42.dp
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "@${viewer.viewerUsername}",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (viewer.viewerDisplayName.isNotBlank()) {
+                                        Text(
+                                            text = viewer.viewerDisplayName,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                val viewedMs = viewer.viewedAt?.toDate()?.time ?: System.currentTimeMillis()
+                                Text(
+                                    text = formatRelativeTime(viewedMs),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 }
             }

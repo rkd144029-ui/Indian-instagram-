@@ -34,6 +34,12 @@ data class AccountSearchResult(
     val hasMore: Boolean = false
 )
 
+fun computeFollowTargetCount(current: Long, delta: Long): Long =
+    (current + delta).coerceAtLeast(0L)
+
+fun buildFollowDocId(followerId: String, followingId: String): String =
+    "${followerId}_${followingId}"
+
 class ProfileRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth
@@ -75,6 +81,13 @@ class ProfileRepository(
             .snapshots()
             .map { it.toObjects(FollowRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
             .catch { error -> logFlowError(error, uid, OperationType.LIST, "follows"); throw error }
+
+    fun observeFollowers(uid: String): Flow<List<FollowRecord>> =
+        db.collection("follows")
+            .whereEqualTo("followingId", uid)
+            .snapshots()
+            .map { it.toObjects(FollowRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+            .catch { error -> logFlowError(error, uid, OperationType.LIST, "followers"); throw error }
 
     fun observeBlocks(uid: String): Flow<List<BlockRecord>> =
         db.collection("blocks")
@@ -495,68 +508,85 @@ class ProfileRepository(
         return try {
             val uid = requireUserId()
             require(uid != targetUserId) { "You cannot follow yourself." }
-            val followId = deterministicDocId(uid, targetUserId)
+            val followId = "${uid}_${targetUserId}"
             val followRef = db.collection("follows").document(followId)
             val myRef = db.collection("profiles").document(uid)
             val targetRef = db.collection("profiles").document(targetUserId)
+            val notifRef = db.collection("notifications").document()
             path = followRef.path
 
-            val batch = db.batch()
-            if (currentlyFollowing) {
-                batch.delete(followRef)
-                batch.update(
-                    myRef,
-                    mapOf(
-                        "followingCount" to FieldValue.increment(-1L),
-                        "updatedAt" to FieldValue.serverTimestamp()
+            db.runTransaction { tx ->
+                val followSnap = tx.get(followRef)
+                val mySnap = tx.get(myRef)
+                val targetSnap = tx.get(targetRef)
+
+                val myCurrentFollowing = (mySnap.getLong("followingCount") ?: 0L).coerceAtLeast(0L)
+                val targetCurrentFollowers = (targetSnap.getLong("followersCount") ?: 0L).coerceAtLeast(0L)
+                val existsNow = followSnap.exists()
+
+                if (currentlyFollowing) {
+                    if (!existsNow) return@runTransaction null
+                    tx.delete(followRef)
+                    val newMyFollowing = computeFollowTargetCount(myCurrentFollowing, -1L)
+                    if (newMyFollowing != myCurrentFollowing) {
+                        tx.update(
+                            myRef,
+                            mapOf(
+                                "followingCount" to newMyFollowing,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                    val newTargetFollowers = computeFollowTargetCount(targetCurrentFollowers, -1L)
+                    if (newTargetFollowers != targetCurrentFollowers) {
+                        tx.update(
+                            targetRef,
+                            mapOf(
+                                "followersCount" to newTargetFollowers,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                } else {
+                    if (existsNow) return@runTransaction null
+                    tx.set(
+                        followRef,
+                        mapOf(
+                            "followerId" to uid,
+                            "followingId" to targetUserId,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
                     )
-                )
-                batch.update(
-                    targetRef,
-                    mapOf(
-                        "followersCount" to FieldValue.increment(-1L),
-                        "updatedAt" to FieldValue.serverTimestamp()
+                    tx.update(
+                        myRef,
+                        mapOf(
+                            "followingCount" to computeFollowTargetCount(myCurrentFollowing, 1L),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
                     )
-                )
-            } else {
-                batch.set(
-                    followRef,
-                    mapOf(
-                        "followerId" to uid,
-                        "followingId" to targetUserId,
-                        "createdAt" to FieldValue.serverTimestamp()
+                    tx.update(
+                        targetRef,
+                        mapOf(
+                            "followersCount" to computeFollowTargetCount(targetCurrentFollowers, 1L),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
                     )
-                )
-                batch.update(
-                    myRef,
-                    mapOf(
-                        "followingCount" to FieldValue.increment(1L),
-                        "updatedAt" to FieldValue.serverTimestamp()
+                    tx.set(
+                        notifRef,
+                        mapOf(
+                            "recipientId" to targetUserId,
+                            "actorId" to uid,
+                            "actorUsername" to myProfile.username.ifBlank { "creator" },
+                            "type" to "follow",
+                            "targetId" to uid,
+                            "message" to "@${myProfile.username} started following you",
+                            "read" to false,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
                     )
-                )
-                batch.update(
-                    targetRef,
-                    mapOf(
-                        "followersCount" to FieldValue.increment(1L),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
-                val notifRef = db.collection("notifications").document()
-                batch.set(
-                    notifRef,
-                    mapOf(
-                        "recipientId" to targetUserId,
-                        "actorId" to uid,
-                        "actorUsername" to myProfile.username.ifBlank { "creator" },
-                        "type" to "follow",
-                        "targetId" to uid,
-                        "message" to "@${myProfile.username} started following you",
-                        "read" to false,
-                        "createdAt" to FieldValue.serverTimestamp()
-                    )
-                )
-            }
-            batch.commit().await()
+                }
+                null
+            }.await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

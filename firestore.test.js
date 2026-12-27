@@ -852,4 +852,388 @@ test("Post/Story Upload System: song, tag, draw/effect fields, archive isolation
   await assertFails(bobDb.collection("stories").doc("story_expired").delete());
 });
 
+test("Peer profile public-post query succeeds when owner also has archived and followers-only posts", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // Bob publishes 1 public post, 1 followers-only post, and 1 archived post
+  await assertSucceeds(
+    bobDb.collection("posts").doc("bob_pub_1").set({
+      authorId: BOB,
+      authorUsername: "bob_creator",
+      authorDisplayName: "Bob",
+      authorAvatarUrl: "",
+      caption: "Public sunset",
+      mediaUrl: "https://firebasestorage.googleapis.com/v0/b/test/o/b1.jpg?alt=media",
+      mediaType: "image",
+      hashtags: [],
+      visibility: "public",
+      likesCount: 0,
+      commentsCount: 0,
+      sharesCount: 0,
+      removed: false,
+      archived: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("posts").doc("bob_foll_1").set({
+      authorId: BOB,
+      authorUsername: "bob_creator",
+      authorDisplayName: "Bob",
+      authorAvatarUrl: "",
+      caption: "Followers only",
+      mediaUrl: "",
+      mediaType: "text",
+      hashtags: [],
+      visibility: "followers",
+      likesCount: 0,
+      commentsCount: 0,
+      sharesCount: 0,
+      removed: false,
+      archived: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("posts").doc("bob_arch_1").set({
+      authorId: BOB,
+      authorUsername: "bob_creator",
+      authorDisplayName: "Bob",
+      authorAvatarUrl: "",
+      caption: "Archived memory",
+      mediaUrl: "",
+      mediaType: "text",
+      hashtags: [],
+      visibility: "followers",
+      likesCount: 0,
+      commentsCount: 0,
+      sharesCount: 0,
+      removed: false,
+      archived: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Unfiltered peer query fails (would leak followers/archived)
+  await assertFails(aliceDb.collection("posts").where("authorId", "==", BOB).get());
+  // Filtered peer query with visibility == "public" succeeds and returns ONLY Bob's public post
+  const peerPublicSnap = await assertSucceeds(
+    aliceDb.collection("posts")
+      .where("authorId", "==", BOB)
+      .where("visibility", "==", "public")
+      .get()
+  );
+  assert.equal(peerPublicSnap.docs.length, 1);
+  assert.equal(peerPublicSnap.docs[0].id, "bob_pub_1");
+
+  // Owner (Bob) sees all 3 of his own posts
+  const ownSnap = await assertSucceeds(bobDb.collection("posts").where("authorId", "==", BOB).get());
+  assert.equal(ownSnap.docs.length, 3);
+});
+
+test("Story Views & Viewer List: real viewer tracking, self-view block, owner-only list, and notification isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+  const charlieDb = testEnv.authenticatedContext("charlie_uid_003").firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // Alice creates a Story
+  await assertSucceeds(
+    aliceDb.collection("stories").doc("story_e2e_1").set({
+      authorId: ALICE,
+      authorUsername: "alice_india",
+      authorDisplayName: "Alice",
+      authorAvatarUrl: "",
+      mediaUrl: "https://firebasestorage.googleapis.com/v0/b/test/o/s1.jpg?alt=media",
+      mediaType: "image",
+      caption: "E2E Story",
+      audience: "public",
+      reactionsCount: 0,
+      archived: false,
+      expiresAtMs: Date.now() + 86_400_000,
+      createdAt: now,
+    })
+  );
+
+  // Self-view is strictly blocked (zero fake views)
+  await assertFails(
+    aliceDb.collection("storyViews").doc(`story_e2e_1_${ALICE}`).set({
+      storyId: "story_e2e_1",
+      storyAuthorId: ALICE,
+      viewerId: ALICE,
+      viewerUsername: "alice_india",
+      viewerDisplayName: "Alice",
+      viewerAvatarUrl: "",
+      viewedAt: now,
+    })
+  );
+
+  // Bob records his real view on Alice's Story
+  await assertSucceeds(
+    bobDb.collection("storyViews").doc(`story_e2e_1_${BOB}`).set({
+      storyId: "story_e2e_1",
+      storyAuthorId: ALICE,
+      viewerId: BOB,
+      viewerUsername: "bob_creator",
+      viewerDisplayName: "Bob",
+      viewerAvatarUrl: "",
+      viewedAt: now,
+    })
+  );
+
+  // Wrong doc ID spoof rejected
+  await assertFails(
+    bobDb.collection("storyViews").doc("story_e2e_1_spoofed").set({
+      storyId: "story_e2e_1",
+      storyAuthorId: ALICE,
+      viewerId: BOB,
+      viewerUsername: "bob_creator",
+      viewedAt: now,
+    })
+  );
+
+  // Story owner (Alice) lists viewers -> sees Bob
+  const ownerViewers = await assertSucceeds(
+    aliceDb.collection("storyViews")
+      .where("storyId", "==", "story_e2e_1")
+      .where("storyAuthorId", "==", ALICE)
+      .get()
+  );
+  assert.equal(ownerViewers.docs.length, 1);
+  assert.equal(ownerViewers.docs[0].data().viewerUsername, "bob_creator");
+
+  // Third party (Charlie) CANNOT list Alice's Story viewers
+  await assertFails(
+    charlieDb.collection("storyViews")
+      .where("storyId", "==", "story_e2e_1")
+      .where("storyAuthorId", "==", ALICE)
+      .get()
+  );
+
+  // Viewer cannot mutate view record
+  await assertFails(
+    bobDb.collection("storyViews").doc(`story_e2e_1_${BOB}`).update({
+      viewerUsername: "hacked",
+    })
+  );
+
+  // Like, Comment & Follow notifications strictly isolated to recipient
+  await assertSucceeds(
+    bobDb.collection("notifications").doc("n_like").set({
+      recipientId: ALICE,
+      actorId: BOB,
+      actorUsername: "bob_creator",
+      type: "like",
+      targetId: "post_1",
+      message: "@bob_creator liked your post",
+      read: false,
+      createdAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("notifications").doc("n_comment").set({
+      recipientId: ALICE,
+      actorId: BOB,
+      actorUsername: "bob_creator",
+      type: "comment",
+      targetId: "post_1",
+      message: "@bob_creator commented: Nice!",
+      read: false,
+      createdAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("notifications").doc("n_follow").set({
+      recipientId: ALICE,
+      actorId: BOB,
+      actorUsername: "bob_creator",
+      type: "follow",
+      targetId: BOB,
+      message: "@bob_creator started following you",
+      read: false,
+      createdAt: now,
+    })
+  );
+  const aliceNotifs = await assertSucceeds(
+    aliceDb.collection("notifications").where("recipientId", "==", ALICE).get()
+  );
+  assert.equal(aliceNotifs.docs.length, 3);
+  await assertFails(
+    charlieDb.collection("notifications").where("recipientId", "==", ALICE).get()
+  );
+});
+
+test("Two-Account Global Search, Follow System, Duplicate Prevention & Private Account Rules", async () => {
+  const ACC_A = "account_a_uid";
+  const ACC_B = "account_b_uid";
+  const dbA = testEnv.authenticatedContext(ACC_A).firestore();
+  const dbB = testEnv.authenticatedContext(ACC_B).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // 1. Register Account A & Account B with unique usernames + search indexes
+  await assertSucceeds(
+    dbA.collection("usernames").doc("rohit_sharma").set({ userId: ACC_A, createdAt: now })
+  );
+  await assertSucceeds(
+    dbA.collection("profiles").doc(ACC_A).set({
+      userId: ACC_A,
+      username: "rohit_sharma",
+      displayName: "Rohit Sharma",
+      displayNameLower: "rohit sharma",
+      searchTokens: ["rohit_sharma", "rohit", "sharma", "roh"],
+      bio: "Mumbai creator",
+      avatarUrl: "",
+      coverUrl: "",
+      privateAccount: false,
+      messagePrivacy: "everyone",
+      followersCount: 0,
+      followingCount: 0,
+      postsCount: 0,
+      verified: false,
+      suspended: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Duplicate username reservation by Account B MUST FAIL
+  await assertFails(
+    dbB.collection("usernames").doc("rohit_sharma").set({ userId: ACC_B, createdAt: now })
+  );
+
+  // Account B registers unique username (private account)
+  await assertSucceeds(
+    dbB.collection("usernames").doc("priya_verma").set({ userId: ACC_B, createdAt: now })
+  );
+  await assertSucceeds(
+    dbB.collection("profiles").doc(ACC_B).set({
+      userId: ACC_B,
+      username: "priya_verma",
+      displayName: "Priya Verma",
+      displayNameLower: "priya verma",
+      searchTokens: ["priya_verma", "priya", "verma", "pri"],
+      bio: "Delhi travel",
+      avatarUrl: "",
+      coverUrl: "",
+      privateAccount: true,
+      messagePrivacy: "following",
+      followersCount: 0,
+      followingCount: 0,
+      postsCount: 0,
+      verified: false,
+      suspended: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 2. Global Account Search from Account A finds Account B (exact + partial token)
+  const exactLookup = await assertSucceeds(dbA.collection("usernames").doc("priya_verma").get());
+  assert.equal(exactLookup.data().userId, ACC_B);
+  const partialSearch = await assertSucceeds(
+    dbA.collection("profiles").where("suspended", "==", false).where("searchTokens", "array-contains", "priya").get()
+  );
+  assert.equal(partialSearch.docs.length, 1);
+  assert.equal(partialSearch.docs[0].data().username, "priya_verma");
+
+  // 3. Follow System: A follows B using deterministic ID ACC_A_ACC_B
+  const followId = `${ACC_A}_${ACC_B}`;
+  await assertSucceeds(
+    dbA.collection("follows").doc(followId).set({
+      followerId: ACC_A,
+      followingId: ACC_B,
+      createdAt: now,
+    })
+  );
+  // Duplicate follow doc with different/random ID MUST FAIL at DB rules layer
+  await assertFails(
+    dbA.collection("follows").doc(`${ACC_A}_${ACC_B}_dup`).set({
+      followerId: ACC_A,
+      followingId: ACC_B,
+      createdAt: now,
+    })
+  );
+  // Update counts (+1 each)
+  await assertSucceeds(
+    dbA.collection("profiles").doc(ACC_A).update({ followingCount: 1, updatedAt: new Date(Date.now() - 500) })
+  );
+  await assertSucceeds(
+    dbA.collection("profiles").doc(ACC_B).update({ followersCount: 1, updatedAt: new Date(Date.now() - 500) })
+  );
+
+  // 4. Query B's Followers list and A's Following list (both succeed, including third-party read)
+  const bFollowers = await assertSucceeds(
+    dbA.collection("follows").where("followingId", "==", ACC_B).get()
+  );
+  assert.equal(bFollowers.docs.length, 1);
+  assert.equal(bFollowers.docs[0].data().followerId, ACC_A);
+
+  const aFollowing = await assertSucceeds(
+    dbB.collection("follows").where("followerId", "==", ACC_A).get()
+  );
+  assert.equal(aFollowing.docs.length, 1);
+  assert.equal(aFollowing.docs[0].data().followingId, ACC_B);
+
+  // 5. Unfollow cleans up and returns counts to 0
+  await assertSucceeds(dbA.collection("follows").doc(followId).delete());
+  await assertSucceeds(
+    dbA.collection("profiles").doc(ACC_A).update({ followingCount: 0, updatedAt: new Date(Date.now() - 300) })
+  );
+  await assertSucceeds(
+    dbA.collection("profiles").doc(ACC_B).update({ followersCount: 0, updatedAt: new Date(Date.now() - 300) })
+  );
+  const afterUnfollow = await assertSucceeds(
+    dbB.collection("follows").where("followingId", "==", ACC_B).get()
+  );
+  assert.equal(afterUnfollow.docs.length, 0);
+
+  // 6. Owner-only edits & private content isolation
+  await assertFails(
+    dbB.collection("profiles").doc(ACC_A).update({ bio: "hacked bio", updatedAt: new Date(Date.now() - 200) })
+  );
+  await assertSucceeds(
+    dbB.collection("posts").doc("b_priv_post").set({
+      authorId: ACC_B,
+      authorUsername: "priya_verma",
+      authorDisplayName: "Priya Verma",
+      caption: "Followers only post",
+      mediaUrl: "https://firebasestorage.googleapis.com/v0/b/test/o/p.jpg?alt=media",
+      mediaType: "image",
+      hashtags: [],
+      visibility: "followers",
+      likesCount: 0,
+      commentsCount: 0,
+      sharesCount: 0,
+      removed: false,
+      archived: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  // Non-owner A cannot read B's followers-only post
+  await assertFails(dbA.collection("posts").doc("b_priv_post").get());
+  await assertFails(dbA.collection("posts").where("authorId", "==", ACC_B).get());
+  // B's followers-only story is also hidden from A
+  await assertSucceeds(
+    dbB.collection("stories").doc("b_priv_story").set({
+      authorId: ACC_B,
+      authorUsername: "priya_verma",
+      authorDisplayName: "Priya Verma",
+      mediaType: "image",
+      audience: "followers",
+      reactionsCount: 0,
+      expiresAtMs: Date.now() + 86400000,
+      createdAt: now,
+    })
+  );
+  await assertFails(dbA.collection("stories").doc("b_priv_story").get());
+});
+
+
+
 

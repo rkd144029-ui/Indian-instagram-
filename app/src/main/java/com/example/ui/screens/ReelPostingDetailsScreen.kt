@@ -137,7 +137,8 @@ fun ReelPostingDetailsScreen(
         if (uri != null) onStateChange(state.copy(coverUri = uri))
     }
 
-    val startShare: () -> Unit = {
+    val startShare: () -> Unit = share@{
+        if (isUploading) return@share
         val vUri = state.videoUri
         if (vUri == null) {
             errorMessage = "वीडियो उपलब्ध नहीं है। कृपया Step 1 पर जाकर वीडियो चुनें।"

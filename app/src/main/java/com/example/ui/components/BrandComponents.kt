@@ -260,7 +260,8 @@ fun CommentsBottomSheet(
                         .heightIn(max = 340.dp)
                         .verticalScroll(rememberScrollState())
                 ) {
-                    comments.take(100).forEach { c ->
+                    val groupedComments = remember(comments) { groupCommentsWithReplies(comments) }
+                    groupedComments.take(150).forEach { c ->
                         val isReply = c.parentCommentId.isNotBlank()
                         Row(
                             modifier = Modifier
@@ -418,3 +419,23 @@ fun ReportBottomSheet(
         }
     }
 }
+
+/**
+ * Pure helper ordering top-level comments chronologically and nesting each reply
+ * directly underneath its parent comment.
+ */
+fun groupCommentsWithReplies(comments: List<Comment>): List<Comment> {
+    if (comments.isEmpty()) return emptyList()
+    val byId = comments.associateBy { it.id }
+    val repliesByParent = comments
+        .filter { it.parentCommentId.isNotBlank() && it.parentCommentId in byId }
+        .groupBy { it.parentCommentId }
+    val topLevel = comments.filter { it.parentCommentId.isBlank() || it.parentCommentId !in byId }
+    return buildList(comments.size) {
+        topLevel.forEach { parent ->
+            add(parent)
+            repliesByParent[parent.id]?.let { addAll(it) }
+        }
+    }
+}
+
